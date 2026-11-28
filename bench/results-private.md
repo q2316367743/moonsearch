@@ -1,6 +1,6 @@
 # moonsearch benchmark results
 
-Generated: `2026-11-28T07:22:38+00:00`
+Generated: `2026-11-28T10:37:04+00:00`
 
 ## Dataset
 
@@ -8,11 +8,11 @@ Generated: `2026-11-28T07:22:38+00:00`
 | --- | --- |
 | Label | `private-workspace-1m` |
 | Roots | `~/Documents/workspace/app`<br>`~/Documents/workspace/dashou-plugin`<br>`~/Documents/workspace/plugin` |
-| Entries | 1,030,277 |
-| Folders / files | 93,689 / 936,588 |
-| Names (unique) | 171,485 |
-| Database | 109.7 MiB |
-| Format | `MSDB 3.2` |
+| Entries | 1,030,289 |
+| Folders / files | 93,693 / 936,596 |
+| Names (unique) | 171,486 |
+| Database | 60.6 MiB |
+| Format | `MSDB 3.3` |
 
 ## Environment
 
@@ -24,32 +24,32 @@ Generated: `2026-11-28T07:22:38+00:00`
 | platform | macOS-26.6.2-arm64-arm-64bit |
 | machine | arm64 |
 | moon | moon 0.1.20261126 (ccd306a 2026-11-26) |
-| commit | 1f1c092 |
+| commit | 1b92b27-dirty |
 
 ## Index build
 
 | Metric | Target | Measured | Status |
 | --- | --- | --- | --- |
-| Scan + build + write | 92.7 s (90 s at 1M) | 27.4 s | PASS |
-| Build peak RSS (information) | n/a | 720.3 MiB | n/a |
+| Scan + build + write | 92.7 s (90 s at 1M) | 32.4 s | PASS |
+| Build peak RSS (information) | n/a | 558.4 MiB | n/a |
 
 Build statistics from `index --stats`:
 
-- `scan_ms`: 25772
-- `database_bytes`: 115005406
-- `names`: 1030277
-- `name_bytes`: 16522271
+- `scan_ms`: 30794
+- `database_bytes`: 63524666
+- `names`: 1030289
+- `name_bytes`: 16522382
 - `extensions`: 265
 - `hidden`: 4494
-- `ranges`: size=1030277 mtime=1030277 depth=1030277 childcount=93689 parent=1030274
-- `trigram`: 44019 keys, 14393331 postings, 9045 short names, 3 stop-grams, 57573324 B
+- `ranges`: size=1030289 mtime=1030289 depth=1030289 childcount=93693 parent=1030286
+- `trigram`: 44019 keys, 14393418 postings, 9045 short names, 3 stop-grams, 57573672 B
 
 ## Database load
 
 | Metric | Target | Measured | Status |
 | --- | --- | --- | --- |
-| Read MSDB into memory | 824 ms (800 ms at 1M) | 192 ms | PASS |
-| Query-time peak RSS | 400 MiB at 1M | 371.8 MiB | PASS |
+| Read MSDB into memory | 824 ms (800 ms at 1M) | 198 ms | PASS |
+| Query-time peak RSS | 400 MiB at 1M | 303.0 MiB | PASS |
 
 ## Engine latency
 
@@ -57,15 +57,15 @@ Engine numbers come from `moonsearch-bench`: one database load, then `moonsearch
 
 | Query | Target | Bitmap median | Scan median | Matches | Status |
 | --- | --- | --- | --- | --- | --- |
-| `ext:jpg` | 1 ms | 33.7 µs | 42.26 ms | 73 | PASS |
-| `ext:jpg size:>1mb` | 5 ms | 301.1 µs | 51.67 ms | 2 | PASS |
-| `ext:jpg size:>1mb dm:lastweek` | 8 ms | 3.42 ms | 59.53 ms | 0 | PASS |
-| `report` | 20 ms | 73.0 µs | 47.48 ms | 419 | PASS |
-| `report pdf` | 40 ms | 252.8 µs | 49.91 ms | 0 | PASS |
-| `*.pdf` | 120 ms | 83.49 ms | 76.36 ms | 4 | PASS |
-| `source map` | 40 ms | 12.20 ms | 49.19 ms | 2,445 | PASS |
-| `count ext:mp4` | 1.0 ms | 34.0 µs | n/a | 25 | PASS |
-| empty query, `-n 20` | 1.0 ms | 33.5 µs | 33.9 µs | 1,030,277 | PASS |
+| `ext:jpg` | 1 ms | 38.4 µs | 50.00 ms | 73 | PASS |
+| `ext:jpg size:>1mb` | 5 ms | 347.1 µs | 60.63 ms | 2 | PASS |
+| `ext:jpg size:>1mb dm:lastweek` | 8 ms | 3.71 ms | 64.73 ms | 0 | PASS |
+| `report` | 20 ms | 80.6 µs | 54.11 ms | 419 | PASS |
+| `report pdf` | 40 ms | 284.1 µs | 57.39 ms | 0 | PASS |
+| `*.pdf` | 120 ms | 87.73 ms | 82.70 ms | 4 | PASS |
+| `source map` | 40 ms | 13.29 ms | 55.28 ms | 2,445 | PASS |
+| `count ext:mp4` | 1.0 ms | 38.7 µs | n/a | 25 | PASS |
+| empty query, `-n 20` | 1.0 ms | 38.6 µs | 42.1 µs | 1,030,289 | PASS |
 
 ## CLI wall time
 
@@ -73,15 +73,15 @@ Each CLI invocation loads the database and formats results, so this column is th
 
 | Command | Target (engine) | Median wall | Min wall | Status |
 | --- | --- | --- | --- | --- |
-| `search 'ext:jpg'` | 1.0 ms | 221.2 ms | 220.6 ms | n/a (includes load) |
-| `search 'ext:jpg size:>1mb'` | 5.0 ms | 222.5 ms | 218.6 ms | n/a (includes load) |
-| `search 'ext:jpg size:>1mb dm:lastweek'` | 8.0 ms | 203.9 ms | 202.6 ms | n/a (includes load) |
-| `search 'report'` | 20.0 ms | 223.1 ms | 223.0 ms | n/a (includes load) |
-| `search 'report pdf'` | 40.0 ms | 198.4 ms | 195.4 ms | n/a (includes load) |
-| `search '*.pdf'` | 120.0 ms | 305.0 ms | 304.7 ms | n/a (includes load) |
-| `search 'source map'` | 40.0 ms | 242.0 ms | 238.3 ms | n/a (includes load) |
-| `count 'ext:mp4'` | 1.0 ms | 214.9 ms | 213.8 ms | n/a (includes load) |
-| `search -n 20 ''` | 1.0 ms | 220.1 ms | 215.3 ms | n/a (includes load) |
+| `search 'ext:jpg'` | 1.0 ms | 232.2 ms | 230.1 ms | n/a (includes load) |
+| `search 'ext:jpg size:>1mb'` | 5.0 ms | 226.8 ms | 219.3 ms | n/a (includes load) |
+| `search 'ext:jpg size:>1mb dm:lastweek'` | 8.0 ms | 204.0 ms | 202.5 ms | n/a (includes load) |
+| `search 'report'` | 20.0 ms | 232.8 ms | 232.7 ms | n/a (includes load) |
+| `search 'report pdf'` | 40.0 ms | 204.9 ms | 199.1 ms | n/a (includes load) |
+| `search '*.pdf'` | 120.0 ms | 345.2 ms | 320.8 ms | n/a (includes load) |
+| `search 'source map'` | 40.0 ms | 252.3 ms | 250.1 ms | n/a (includes load) |
+| `count 'ext:mp4'` | 1.0 ms | 222.5 ms | 222.3 ms | n/a (includes load) |
+| `search -n 20 ''` | 1.0 ms | 221.4 ms | 219.9 ms | n/a (includes load) |
 
 ## Index size
 
@@ -89,29 +89,29 @@ Each CLI invocation loads the database and formats results, so this column is th
 | --- | --- |
 | roots | 209 |
 | excludes | 4 |
-| names | 2,704,661 |
-| folders | 3,185,426 |
-| files | 24,351,288 |
-| order | 4,121,108 |
+| names | 2,704,679 |
+| folders | 3,185,562 |
+| files | 24,351,496 |
+| order | 4,121,156 |
 | dict | 1,646,568 |
-| ranges | 50,577,557 |
-| parent-paths | 12,522,416 |
-| postings | 15,895,877 |
+| ranges | 10,049,334 |
+| parent-paths | 1,569,369 |
+| postings | 15,895,997 |
 | checksum | 8 |
-| **total** | **115,005,406** |
+| **total** | **63,524,666** |
 
-RANGES breakdown (5 B field header + 12 B per `(value, id)` pair):
+RANGES field entry counts (values are delta-varint encoded):
 
-| Field | Entries | Bytes |
-| --- | ---: | ---: |
-| size | 1,030,277 | 12,363,329 |
-| mtime | 1,030,277 | 12,363,329 |
-| depth | 1,030,277 | 12,363,329 |
-| childcount | 93,689 | 1,124,273 |
-| parent | 1,030,274 | 12,363,293 |
-| field count | — | 4 |
+| Field | Entries |
+| --- | ---: |
+| size | 1,030,289 |
+| mtime | 1,030,289 |
+| depth | 1,030,289 |
+| childcount | 93,693 |
+| parent | 1,030,286 |
 
-Base (names + entry records): 28.8 MiB. Index extra: 80.8 MiB of the base (2.80×; plan budget 1.5×). Total / base: 3.80×.
+Base (serialized NAMES + entry records): 28.8 MiB. Index extra: 31.7 MiB of the base (1.10×; plan budget 1.5×). Total / base: 2.10×.
+Raw NamePool base (name bytes + entry records): 42.0 MiB. Index extra: 18.6 MiB of the base (0.44×; plan budget 1.5×).
 
 ## Notes
 

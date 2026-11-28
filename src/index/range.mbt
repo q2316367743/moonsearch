@@ -494,10 +494,16 @@ fn ParentPaths::restore(
 
 ///|
 /// Encode the sorted path-to-folder table for the PARENT_PATHS section.
+///
+/// Paths are sorted, so each record stores only the suffix that differs from
+/// its predecessor plus an explicit two-byte prefix length. This removes the
+/// repeated absolute-prefix bytes from the nested directory tree without
+/// changing the `(path, id)` order that `parent:` relies on.
 fn ParentPaths::to_bytes(self : ParentPaths) -> Bytes raise DbError {
   let buffer = @buffer.Buffer()
   buffer.write_uint_le(self.paths.length().reinterpret_as_uint())
   let mut total_bytes = 0L
+  let mut previous = b""[:]
   for position in 0..<self.paths.length() {
     let path = self.paths[position]
     if path.length() == 0 || path.length() > @core.MAX_NAME_LEN {
@@ -507,9 +513,13 @@ fn ParentPaths::to_bytes(self : ParentPaths) -> Bytes raise DbError {
     if total_bytes > DB_MAX_NAME_BYTES {
       raise DbError::TooLarge("parent paths exceed the size limit")
     }
-    buffer.write_uint_le(path.length().reinterpret_as_uint())
-    buffer.write_bytesview(path[:])
+    let prefix = common_prefix(previous, path[:])
+    let suffix = path.length() - prefix
+    buffer.write_uint16_le(prefix.to_uint16())
+    buffer.write_uint16_le(suffix.to_uint16())
+    buffer.write_bytesview(path.exact_view(start=prefix, end=path.length()))
     buffer.write_uint_le(self.ids[position].reinterpret_as_uint())
+    previous = path[:]
   }
   buffer.to_bytes()
 }
@@ -920,7 +930,7 @@ fn build_parent(store : @core.Store, total : Int32) -> RangeIndex {
 /// Restore range indexes that were already decoded.
 ///
 /// This compatibility constructor keeps store-side lazy materialization for
-/// library callers and legacy databases. New MSDB v3.2 files use
+/// library callers and legacy databases. New MSDB v3.3 files use
 /// `restore_persisted` below, which retains encoded slices instead.
 pub fn Ranges::restore(
   store : @core.Store,
@@ -973,7 +983,7 @@ pub fn Ranges::restore(
 }
 
 ///|
-/// Install a v3.2 range set. `persisted_ranges` owns only fields that were not
+/// Install a v3.3 range set. `persisted_ranges` owns only fields that were not
 /// decoded eagerly; every lazy access below decodes those bytes and never calls
 /// a store-side builder. `decoded_fields` is diagnostic state for whitebox tests.
 fn Ranges::restore_persisted(
@@ -1018,8 +1028,131 @@ fn Ranges::persisted_range(self : Ranges, field : RangeField) -> Bytes? {
 }
 
 ///|
-/// Decode one already validated range payload. Structural validation happens
-/// when the section is loaded; this path only allocates the two arrays.
+/// Number of bytes in one encoded RANGES field header: tag, entry count, and
+/// the byte length of the varint body.
+const RANGE_FIELD_HEADER_SIZE : Int32 = 9
+
+///|
+/// Zigzag-encode a signed id delta so small negative deltas stay one byte.
+fn zigzag_id_delta(delta : Int32) -> UInt32 {
+  (delta << 1).reinterpret_as_uint() ^ (delta >> 31).reinterpret_as_uint()
+}
+
+///|
+/// Invert `zigzag_id_delta`.
+fn unzigzag_id_delta(value : UInt32) -> Int32 {
+  let raw = value.reinterpret_as_int()
+  (raw >> 1) ^ -(raw & 1)
+}
+
+///|
+/// Encode one range field.
+///
+/// Values are non-decreasing, so each value after the first is stored as an
+/// unsigned delta. Ids rise inside each equal-value run but may drop between
+/// runs, so their deltas are zigzag encoded. Both use LEB128; a dense 1M-entry
+/// field shrinks from 12 MB to roughly 3–6 MB while keeping a single sequential
+/// decode.
+fn encode_range_payload(field : RangeField, index : RangeIndex) -> Bytes {
+  let values = index.values()
+  let ids = index.ids()
+  let length = values.length()
+  let body = @buffer.Buffer()
+  if length > 0 {
+    body.write_int64_le(values[0])
+    body.write_uint_le(ids[0].reinterpret_as_uint())
+    let mut position = 1
+    while position < length {
+      let delta = values[position].reinterpret_as_uint64() -
+        values[position - 1].reinterpret_as_uint64()
+      write_varint64(body, delta)
+      write_varint(body, zigzag_id_delta(ids[position] - ids[position - 1]))
+      position = position + 1
+    }
+  }
+  let encoded = body.to_bytes()
+  let buffer = @buffer.Buffer(
+    capacity=RANGE_FIELD_HEADER_SIZE + encoded.length(),
+  )
+  buffer.write_byte(range_field_tag(field).to_byte())
+  buffer.write_uint_le(length.reinterpret_as_uint())
+  buffer.write_uint_le(encoded.length().reinterpret_as_uint())
+  buffer.write_bytesview(encoded[:])
+  buffer.to_bytes()
+}
+
+///|
+/// Decode an encoded range body, optionally materializing the arrays.
+///
+/// Every entry is checked even when the caller only wants structural
+/// validation: values must be non-decreasing, ids must rise inside an
+/// equal-value run, and an id may not repeat anywhere in the field.
+fn decode_range_body(
+  body : BytesView,
+  length : Int32,
+  total : Int32,
+  materialize : Bool,
+  label : String,
+) -> RangeIndex? raise DbError {
+  let reader = DbReader::new(body)
+  let values : Array[Int64] = []
+  let ids : Array[Int32] = []
+  if length > 0 {
+    let seen : Array[Bool] = Array::makei(total, fn(_) { false })
+    let mut value = reader.read_i64()
+    let mut id = checked_count(reader.read_u32(), "range id")
+    if id < 0 || id >= total {
+      raise DbError::Corrupt(
+        "\{label} range id \{id} is out of range for \{total} entries",
+      )
+    }
+    seen[id] = true
+    if materialize {
+      values.push(value)
+      ids.push(id)
+    }
+    let mut previous_value = value
+    let mut previous_id = id
+    let mut position = 1
+    while position < length {
+      let delta = reader.read_varint64()
+      value = (previous_value.reinterpret_as_uint64() + delta).reinterpret_as_int64()
+      let id_delta = unzigzag_id_delta(reader.read_varint())
+      let next_id = previous_id.to_int64() + id_delta.to_int64()
+      if next_id < 0L || next_id >= total.to_int64() {
+        raise DbError::Corrupt(
+          "\{label} range id is out of range for \{total} entries",
+        )
+      }
+      id = next_id.to_int()
+      if value < previous_value ||
+        (value == previous_value && id <= previous_id) {
+        raise DbError::Corrupt("range is not sorted by value and id")
+      }
+      if seen[id] {
+        raise DbError::Corrupt("\{label} range contains a duplicate id \{id}")
+      }
+      seen[id] = true
+      if materialize {
+        values.push(value)
+        ids.push(id)
+      }
+      previous_value = value
+      previous_id = id
+      position = position + 1
+    }
+  }
+  reader.expect_end()
+  if materialize {
+    Some(RangeIndex::restore(values~, ids~, total~))
+  } else {
+    None
+  }
+}
+
+///|
+/// Decode one persisted range payload. Structural validation happens when the
+/// section is loaded; this path only replays a payload that already passed it.
 fn decode_range_payload(
   payload : BytesView,
   total : Int32,
@@ -1027,16 +1160,13 @@ fn decode_range_payload(
   let reader = DbReader::new(payload)
   ignore(reader.read_byte())
   let length = checked_count(reader.read_u32(), "range length")
-  let values : Array[Int64] = []
-  for _ in 0..<length {
-    values.push(reader.read_i64())
-  }
-  let ids : Array[Int32] = []
-  for _ in 0..<length {
-    ids.push(checked_count(reader.read_u32(), "range id"))
-  }
+  let body_length = checked_count(reader.read_u32(), "range data length")
+  let body = reader.read_bytes(body_length)
   reader.expect_end()
-  RangeIndex::restore(values~, ids~, total~)
+  match decode_range_body(body, length, total, true, "range") {
+    Some(index) => index
+    None => RangeIndex::empty()
+  }
 }
 
 ///|
@@ -1271,33 +1401,13 @@ pub fn Ranges::field(self : Ranges, field : RangeField) -> RangeIndex {
 /// a database always contains the complete default set.
 fn Ranges::range_payload(self : Ranges, field : RangeField) -> Bytes? {
   if self.is_loaded(field) {
-    let index = self.field(field)
-    let buffer = @buffer.Buffer()
-    buffer.write_byte(range_field_tag(field).to_byte())
-    buffer.write_uint_le(index.len().reinterpret_as_uint())
-    for value in index.values() {
-      buffer.write_int64_le(value)
-    }
-    for id in index.ids() {
-      buffer.write_uint_le(id.reinterpret_as_uint())
-    }
-    Some(buffer.to_bytes())
+    Some(encode_range_payload(field, self.field(field)))
   } else {
     match self.persisted_range(field) {
       Some(payload) => Some(payload)
       None =>
         if field.is_core() && self.persisted_ranges is None {
-          let index = self.field(field)
-          let buffer = @buffer.Buffer()
-          buffer.write_byte(range_field_tag(field).to_byte())
-          buffer.write_uint_le(index.len().reinterpret_as_uint())
-          for value in index.values() {
-            buffer.write_int64_le(value)
-          }
-          for id in index.ids() {
-            buffer.write_uint_le(id.reinterpret_as_uint())
-          }
-          Some(buffer.to_bytes())
+          Some(encode_range_payload(field, self.field(field)))
         } else {
           None
         }

@@ -49,6 +49,22 @@ test "restored ranges decode persisted slices without store-side builders" {
 }
 
 ///|
+test "range varints round-trip Int64 extremes and negative id deltas" {
+  // Values span the whole Int64 range, so the unsigned delta crosses the sign
+  // boundary; ids move backwards between value groups, exercising zigzag.
+  let low = 0x8000000000000000UL.reinterpret_as_int64()
+  let high = 0x7FFFFFFFFFFFFFFFUL.reinterpret_as_int64()
+  let entries : Array[(Int64, Int32)] = [(low, 2), (-1L, 0), (0L, 1), (high, 3)]
+  let index = RangeIndex::build(entries, total=4)
+  let payload = encode_range_payload(Size, index)
+  let decoded = decode_range_payload(payload[:], 4) catch {
+    err => abort(err.message())
+  }
+  assert_eq(decoded.values()[:].to_owned(), index.values()[:].to_owned())
+  assert_eq(decoded.ids()[:].to_owned(), index.ids()[:].to_owned())
+}
+
+///|
 test "unpersisted optional ranges stay unavailable after loading" {
   let original = Index::build(
     restored_range_store(),

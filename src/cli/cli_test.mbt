@@ -482,7 +482,7 @@ async test "a written database drives search, count, and info without the roots"
   @fs.remove(dir, recursive=true)
   match info {
     @cli.Success(text) => {
-      assert_true(bytes_contains(text, "format: MSDB 3.2"))
+      assert_true(bytes_contains(text, "format: MSDB 3.3"))
       assert_true(bytes_contains(text, "folders: 2"))
       assert_true(bytes_contains(text, "files: 3"))
       assert_true(bytes_contains(text, "checksum: verified"))

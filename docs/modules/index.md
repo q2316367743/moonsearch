@@ -314,7 +314,7 @@ pub fn Index::build(store, eager? = all, trigram? = true) -> Index
   `Index`，不再分别传 store、dict、ranges、trigram 四个部件。S12 也以它为序列化与
   恢复的单位。
 
-## 持久化 `MSDB v3.2`（S09）
+## 持久化 `MSDB v3.3`（S09，S13 编码优化）
 
 `src/index` 的 `db*.mbt` 把完成的 `Index` 写成一个自校验文件，再从文件恢复同一个
 对象；恢复路径不重新扫描、不重建字典、不重排 trigram。字段级布局见
@@ -344,8 +344,14 @@ Index::to_bytes:
   独立解码并拒绝尾随字节。
 - `RANGES` 始终包含五个核心字段；两个可选 child-count 字段只在选择时写入。加载器按
   `--fast-fields` 立即解码选中字段，其余字段复制为自有切片，首次访问时解码；不从
-  `Store` 调用任何 `build_*`。未持久化的可选字段保持不可用并退化为 scan。
+  `Store` 调用任何 `build_*`。未持久化的可选字段保持不可用并退化为 scan。S13 起每个
+  字段的 `(value, id)` 序列写成“首值 + 值增量 uvarint64 + id delta zigzag varint”，
+  定宽 12 B/条改为约 1–4 B/条。
+- `PARENT_PATHS` 从 S13 起对排序后的完整路径做前缀压缩，只写每条相对上一条的差异
+  后缀；加载时重建完整路径后安装，`parent:` 的二分与并集语义不变。
 - 序列化是确定性的：同一 `Index` 的两次输出逐字节相同，便于 golden 与损坏测试。
+- v3.3 读取器拒绝 v3.2 及更低的次版本，要求重建索引；旧布局与新布局无法仅凭 section
+  种类区分。
 
 ### 读取与校验
 

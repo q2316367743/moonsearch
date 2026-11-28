@@ -31,7 +31,7 @@ pub fn DbError::message(self : DbError) -> String {
     Truncated => "database is truncated"
     Corrupt(message) => "database is corrupt: \{message}"
     UnsupportedVersion(major~, minor~) =>
-      "database format \{major}.\{minor} is not supported"
+      "database format \{major}.\{minor} is not supported; rebuild the index"
     TooLarge(message) => "database is too large: \{message}"
   }
 }

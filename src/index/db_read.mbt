@@ -765,7 +765,8 @@ fn parse_ranges(
   if field_count > DB_MAX_RANGE_FIELDS {
     raise DbError::Corrupt("range field count is out of range")
   }
-  if field_count.to_int64() * 5L > reader.remaining().to_int64() {
+  if field_count.to_int64() * RANGE_FIELD_HEADER_SIZE.to_int64() >
+    reader.remaining().to_int64() {
     raise DbError::Truncated
   }
   let mut size_index : RangeIndex? = None
@@ -800,12 +801,12 @@ fn parse_ranges(
     if length > total {
       raise DbError::Corrupt("range length exceeds the entry count")
     }
-    let data_length = length * 12
+    let data_length = checked_count(reader.read_u32(), "range data length")
     if reader.remaining() < data_length {
       raise DbError::Truncated
     }
     ignore(reader.read_bytes(data_length))
-    let payload_end = payload_start + 5 + data_length
+    let payload_end = payload_start + RANGE_FIELD_HEADER_SIZE + data_length
     let payload = bytes.exact_view(start=payload_start, end=payload_end)
     let materialize = eager.contains(field)
     let index = parse_range_payload(payload, field, total, materialize)
@@ -871,59 +872,18 @@ fn parse_range_payload(
   if length > total {
     raise DbError::Corrupt("range length exceeds the entry count")
   }
-  let data_length = length * 12
-  if reader.remaining().to_int64() < data_length.to_int64() {
+  let data_length = checked_count(reader.read_u32(), "range data length")
+  if data_length > reader.remaining() {
     raise DbError::Truncated
   }
-  ignore(reader.read_bytes(data_length))
+  let body = reader.read_bytes(data_length)
   reader.expect_end()
-  let values_end = 5 + length * 8
-  let values_reader = DbReader::new(payload.exact_view(start=5, end=values_end))
-  let ids_reader = DbReader::new(
-    payload.exact_view(start=values_end, end=5 + data_length),
-  )
-  let values : Array[Int64] = []
-  let ids : Array[Int32] = []
-  let seen : Array[Bool] = Array::makei(total, fn(_) { false })
-  let mut previous_value = 0L
-  let mut previous_id = -1
-  let mut has_previous = false
-  for _ in 0..<length {
-    let value = values_reader.read_i64()
-    let id = checked_count(ids_reader.read_u32(), "range id")
-    if id < 0 || id >= total {
-      raise DbError::Corrupt(
-        "\{field.name()} range id \{id} is out of range for \{total} entries",
-      )
-    }
-    if seen[id] {
-      raise DbError::Corrupt(
-        "\{field.name()} range contains a duplicate id \{id}",
-      )
-    }
-    seen[id] = true
-    if has_previous &&
-      (value < previous_value || (value == previous_value && id <= previous_id)) {
-      raise DbError::Corrupt("range is not sorted by value and id")
-    }
-    if materialize {
-      values.push(value)
-      ids.push(id)
-    }
-    previous_value = value
-    previous_id = id
-    has_previous = true
-  }
-  if materialize {
-    Some(RangeIndex::restore(values~, ids~, total~))
-  } else {
-    None
-  }
+  decode_range_body(body, length, total, materialize, field.name())
 }
 
 ///|
-/// Parse the persisted folder-path-to-id table. Legacy v3.0/v3.1 files omit it
-/// and derive the table once during load; v3.2 always requires this section.
+/// Parse the persisted folder-path-to-id table. v3.3 always requires this
+/// section; older layouts are rejected before this point.
 fn parse_parent_paths(
   bytes : BytesView,
   envelope : DbEnvelope,
@@ -949,12 +909,20 @@ fn parse_parent_paths(
       let mut has_previous = false
       let mut total_bytes = 0L
       for _ in 0..<count {
-        let path_length = checked_count(reader.read_u32(), "parent path length")
-        if path_length == 0 || path_length > @core.MAX_NAME_LEN {
+        let prefix = reader.read_u16().to_int()
+        let suffix = reader.read_u16().to_int()
+        if prefix > previous_path.length() {
+          raise DbError::Corrupt("parent path prefix exceeds the previous path")
+        }
+        if prefix + suffix == 0 || prefix + suffix > @core.MAX_NAME_LEN {
           raise DbError::Corrupt("parent path length is out of range")
         }
-        let path_bytes = reader.read_bytes(path_length)
-        if @util.find_byte(path_bytes, b'\x00') is Some(_) {
+        let suffix_bytes = reader.read_bytes(suffix)
+        let buffer = @buffer.Buffer(capacity=prefix + suffix)
+        buffer.write_bytesview(previous_path.exact_view(start=0, end=prefix))
+        buffer.write_bytesview(suffix_bytes)
+        let path = buffer.to_bytes()
+        if @util.find_byte(path[:], b'\x00') is Some(_) {
           raise DbError::Corrupt("parent path contains NUL")
         }
         let id = checked_count(reader.read_u32(), "parent folder id")
@@ -966,12 +934,11 @@ fn parse_parent_paths(
         }
         seen[id] = true
         if has_previous {
-          let order = previous_path.lexical_compare(path_bytes)
+          let order = previous_path.lexical_compare(path[:])
           if order > 0 || (order == 0 && previous_id >= id) {
             raise DbError::Corrupt("parent paths are not sorted by path and id")
           }
         }
-        let path = path_bytes.to_owned()
         total_bytes = total_bytes + path.length().to_int64()
         if total_bytes > DB_MAX_NAME_BYTES {
           raise DbError::Corrupt("parent paths exceed the size limit")

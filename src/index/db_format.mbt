@@ -8,10 +8,12 @@ const DB_MAGIC : Bytes = b"MSDB"
 const DB_VERSION_MAJOR : UInt16 = 3
 
 ///|
-/// Minor format version. A reader accepts any minor version at or above zero
-/// and skips section kinds it does not know, so a newer writer can add
-/// sections without breaking older readers.
-const DB_VERSION_MINOR : UInt16 = 2
+/// Minor format version. A reader accepts the current minor version and any
+/// higher one, skipping section kinds it does not know, so a newer writer can
+/// add sections without breaking older readers. A lower minor version is
+/// rejected: S13 changed the RANGES and PARENT_PATHS payload encodings, so a
+/// v3.2 database must be rebuilt instead of being read with the wrong layout.
+const DB_VERSION_MINOR : UInt16 = 3
 
 ///|
 /// Fixed header size in bytes.
@@ -182,7 +184,7 @@ const RANGE_CHILD_FILE_COUNT : Int32 = 6
 const RANGE_CHILD_FOLDER_COUNT : Int32 = 7
 
 ///|
-/// Maximum number of range fields in a v3.2 database.
+/// Maximum number of range fields in a v3.3 database.
 const DB_MAX_RANGE_FIELDS : Int32 = 7
 
 ///|
@@ -392,6 +394,32 @@ fn DbReader::read_varint(self : DbReader) -> UInt32 raise DbError {
 }
 
 ///|
+/// Read one unsigned LEB128 value that must fit in 64 bits.
+///
+/// Range value deltas are computed in wrapping unsigned arithmetic, so the
+/// largest valid delta is `2^64 - 1` and needs ten bytes with a final 1 bit.
+fn DbReader::read_varint64(self : DbReader) -> UInt64 raise DbError {
+  let mut result = 0UL
+  let mut shift = 0
+  while true {
+    let byte = self.read_byte()
+    let part = byte.to_uint64() & 0x7FUL
+    if shift == 63 && part > 1UL {
+      raise DbError::Corrupt("varint does not fit in 64 bits")
+    }
+    result = result | (part << shift)
+    if (byte.to_uint() & 0x80U) == 0U {
+      return result
+    }
+    shift = shift + 7
+    if shift > 63 {
+      raise DbError::Corrupt("varint is too long")
+    }
+  }
+  abort("unreachable")
+}
+
+///|
 /// Require the view to be fully consumed.
 fn DbReader::expect_end(self : DbReader) -> Unit raise DbError {
   if self.pos != self.view.length() {
@@ -563,6 +591,12 @@ fn parse_envelope(
   let major = header.read_u16().to_int()
   let minor = header.read_u16().to_int()
   if major != DB_VERSION_MAJOR.to_int() {
+    raise DbError::UnsupportedVersion(major~, minor~)
+  }
+  if minor < DB_VERSION_MINOR.to_int() {
+    // v3.0–v3.2 wrote fixed-width RANGES records and unprefixed PARENT_PATHS.
+    // The layout cannot be told apart from v3.3 by section kind, so require an
+    // explicit rebuild instead of misreading the payload.
     raise DbError::UnsupportedVersion(major~, minor~)
   }
   let endian = header.read_byte().to_int()

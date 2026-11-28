@@ -1,4 +1,4 @@
-# MSDB v3.2 数据库格式
+# MSDB v3.3 数据库格式
 
 `moonsearch` 的持久化文件把一次扫描的全部派生结构写进单个文件：条目、名字池、物理
 规范 id、合并规范顺序、字段字典、范围索引与 trigram posting。加载后查询直接使用这些
@@ -8,9 +8,13 @@
 - 默认路径：`$XDG_DATA_HOME/moonsearch/index.msdb`，否则
   `$HOME/.local/share/moonsearch/index.msdb`
 - 字节序：全部小端；读取器逐字段组合，不依赖宿主对齐
-- 版本：主版本 `3`，次版本 `2`；拒绝只允许合法 UTF-8 根路径的 v2
+- 版本：主版本 `3`，次版本 `3`；拒绝只允许合法 UTF-8 根路径的 v2，也拒绝
+  v3.0–v3.2（RANGES 与 PARENT_PATHS 载荷布局不兼容，需重建索引）
 - 实现：`src/index/db_format.mbt`（容器）、`db_write.mbt`（编码）、`db_read.mbt`
   （解码与校验）、`db.mbt`（文件读取与大小限制）、`src/ids/codec.mbt`（Ids 资源边界）
+- v3.3 相对 v3.2 只改变 RANGES 与 PARENT_PATHS 两个 section 的载荷编码，其余
+  section、header 和 CRC 覆盖范围不变。1,030,056 条目合成树上数据库从
+  110,179,928 B 降到 60,335,517 B（见 `docs/benchmarks.md`）。
 
 ## 1. Header（64 字节）
 
@@ -18,7 +22,7 @@
 | --- | --- | --- | --- |
 | 0 | 4 | magic | ASCII `MSDB` |
 | 4 | 2 | version_major | `3`；不匹配直接拒绝 |
-| 6 | 2 | version_minor | `2`；更高的次版本允许加载 |
+| 6 | 2 | version_minor | `3`；更高的次版本允许加载，更低的次版本要求重建 |
 | 8 | 1 | endian | `1` = little-endian |
 | 9 | 3 | reserved | 必须写 0，读取时忽略 |
 | 12 | 4 | flags | bit0 = 存在 POSTINGS |
@@ -230,35 +234,55 @@ field_count u32            必须等于 header.range_count，<= 7
   field     u8             1=size 2=mtime 3=depth 4=childcount 5=parent
                            6=childfilecount 7=childfoldercount
   n         u32            条目数，必须 <= total
-  values    n × i64
-  ids       n × u32
+  body_len  u32            其后变长体的字节数
+  body      body_len bytes 见下
 ```
 
-- `values[i]` / `ids[i]` 按 `(value, id)` 升序；相同值内 id 严格递增。
-- 每个字段内 id 不重复且 `< total`。
+`body` 按 `(value, id)` 升序重建两个数组：
+
+```text
+first_value i64            第一条记录的完整值
+first_id    u32            第一条记录的完整 id
+重复 n-1 次:
+  value_delta uvarint64    当前值 - 上一条值（值非递减，因此必为 0 或正数）
+  id_delta    zigzag u32   当前 id - 上一条 id（同一值内必为正；跨值可为负）
+```
+
+- 编码按 `(value, id)` 升序进行。值列用无符号 LEB128 增量，id 列用 zigzag
+  LEB128 增量；`n = 0` 时 `body_len = 0`，不写首值。
+- 值增量在 `UInt64` 中做回绕减法：`Int64` 值域两端之间的差值也能正确编码。
+- 读取端逐条检查：值非递减；相同值时 id 严格递增；id 在 `0 .. total-1` 且整个
+  字段内不重复；`body` 必须恰好被消费完。任何违反都返回 `DbError`。
 - 字段标签不重复。
-- v3.2 始终持久化五个核心字段 `size`、`mtime`、`depth`、`childcount`、`parent`。
+- v3.3 始终持久化五个核心字段 `size`、`mtime`、`depth`、`childcount`、`parent`。
   `childfilecount` / `childfoldercount` 只有在 `--fast-fields` 选择时才构建并持久化；
   未选择时编译层明确退化为 scan。
 - `--fast-fields` 控制加载时立即解码哪些字段，默认 `size,mtime`。其余已持久化字段
   以自有字节切片保留，首次访问时直接解码该切片，不调用 `build_*`、不重新排序。
   五个核心字段在 `index` 时总是构建，与加载时是否立即解码无关。
+- 旧 v3.0–v3.2 使用“`n × i64` 值列 + `n × u32` id 列、无 `body_len`”的定宽布局，
+  与新布局无法区分；读取器在 header 阶段拒绝这些次版本并要求重建索引。
 
 ## 11. PARENT_PATHS
 
 ```text
 count       u32            必须等于 folder_count
 每条记录:
-  path_len   u32            完整路径原始字节数
-  path       bytes          绝对路径，不要求合法 UTF-8
+  prefix_len u16            与上一条路径的公共前缀字节数；第一条必须为 0
+  suffix_len u16            本条剩余字节数
+  suffix     bytes
   folder_id  u32            必须 < folder_count
 ```
 
-- v3.2 始终写入该 section；每个文件夹恰好出现一次，因此 `count == folder_count`。
-- 记录按 `(path, folder_id)` 升序；同一路径可对应多个 id，保留嵌套根的一对多语义。
-- folder id 不重复；路径不含 NUL，单条长度不超过 `MAX_NAME_LEN`，总路径字节不超过 1 GiB。
-- 加载时直接安装有序表，`parent:` 只做路径二分与父桶并集，不重新生成或排序路径。
-- 旧 v3.0/v3.1 文件可没有该 section，此时仅在加载时从 Store 派生一次；新文件缺少它拒绝加载。
+- 路径按 `(path, folder_id)` 升序；同一路径可对应多个 id，保留嵌套根的一对多语义。
+  排序后相邻路径共享很长的绝对前缀，因此每条只写差异后缀。
+- `prefix_len <= 上一条路径长度` 且 `prefix_len + suffix_len` 在 `1 ..
+  MAX_NAME_LEN` 之间；路径不含 NUL；单条完整路径不超过 `MAX_NAME_LEN`，总路径字节
+  不超过 1 GiB。
+- folder id 不重复；完整路径重建后必须严格递增（同路径时 id 递增）。
+- 加载时重建完整路径并安装有序表，`parent:` 只做路径二分与父桶并集，不重新生成或
+  排序路径。1M 条目合成树上该 section 从 13,439,312 B 降到 1,480,793 B。
+- v3.3 始终写入该 section；旧 v3.0–v3.2 的无前缀布局在 header 阶段被拒绝。
 
 ## 12. POSTINGS
 
@@ -339,7 +363,9 @@ full_crc     u32   覆盖 [0, checksum_section.offset)
 | EXCLUDES 规则数 | 1,000,000 |
 | 单条 exclude pattern | 1 MiB |
 | 范围字段数 | 7 |
-| PARENT_PATHS 记录数 | `<= folder_count`，v3.2 必须等于 |
+| 单个 RANGES 字段 body | 不超过所在 section 的剩余字节 |
+| 单条 parent path | `MAX_NAME_LEN`（65535）字节 |
+| PARENT_PATHS 记录数 | `<= folder_count`，v3.3 必须等于 |
 | PARENT_PATHS 总路径字节 | 1 GiB |
 | 条目总数 | 16,777,216 |
 | 根记录数 | `<= folder_count` |
@@ -385,6 +411,7 @@ CHECKSUM 顺序与 EOF、未知 section、恶意 header/Ids 长度、共享预�
 - **主版本**：section 语义不兼容时递增；读取器拒绝其他主版本。v3 将 ROOTS
   从“必须合法 UTF-8”改为“Unix 原始字节”，因此拒绝 v2，避免旧读取器误拒新库或折叠路径。
 - **次版本**：只增加 section 或字段时递增；读取器跳过未知 section，按已知字段加载。
+  当前读取器接受 `minor >= 3`，拒绝更低的次版本（载荷布局已不兼容）。
 - S05 规范 id 重排改变新写入记录的排列与 id 赋值，但不改变 section 布局；ORDER 仍可
   恢复旧 v3 文件的查询顺序，因此保持 v3.0。
 - S07 只加强读取器校验、EOF/CHECKSUM 顺序约束和资源预算，不改变二进制布局或 CRC 覆盖
@@ -399,4 +426,9 @@ CHECKSUM 顺序与 EOF、未知 section、恶意 header/Ids 长度、共享预�
 - S12 把 ORDER 的同名完整路径 tie-break 从普通加载移入 `verify=true` 深语义分支，普通
   加载仍检查排列与名字单调性；布局、CRC 覆盖与版本不变。这使 1M 条目数据库的加载不再
   为每个同名条目构造完整路径。
+- S13 把 RANGES 从定宽 `(i64 value, u32 id)` 改为增量 varint 编码，并把 PARENT_PATHS
+  改为前缀压缩，次版本升为 v3.3。section 种类、header、CRC 覆盖和查询语义都不变；
+  v3.0–v3.2 的载荷布局无法与 v3.3 区分，读取器在 header 阶段以
+  `UnsupportedVersion` 拒绝并要求重建索引。1,030,056 条目合成树上 RANGES
+  50,678,777 → 12,792,885 B、PARENT_PATHS 13,439,312 → 1,480,793 B。
 - 每次格式变更必须同步更新本文件与 `src/index/db_test.mbt` 的布局断言。

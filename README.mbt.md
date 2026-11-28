@@ -26,24 +26,24 @@ moonsearch 'ext:pdf size:>1mb' -n 20
 | 项目 | 目标（1M 条目） | 实测 | 结论 |
 | --- | ---: | ---: | --- |
 | 扫描 + 建索引 | < 90 s | 28.4 s | 达标 |
-| 数据库加载 | < 800 ms | 183 ms | 达标 |
-| `ext:jpg` bitmap | < 1 ms | 36.2 µs | 达标 |
-| `ext:jpg size:>1mb` | < 5 ms | 66.4 µs | 达标 |
-| `ext:jpg size:>1mb dm:lastweek` | < 8 ms | 76.8 µs | 达标 |
-| `report`（trigram） | < 20 ms | 1.96 ms | 达标 |
-| `report pdf` | < 40 ms | 2.02 ms | 达标 |
-| `*.pdf`（glob） | < 120 ms | 72.71 ms | 达标 |
-| `count ext:mp4` | < 1 ms | 36.6 µs | 达标 |
-| 空查询 + `-n 20` | < 1 ms | 36.4 µs | 达标 |
-| 索引额外体积 | < 1.5× | 2.86× / 1.66× | **未达标** |
-| 查询态常驻内存 | < 400 MB | 332.4 MiB | 达标 |
+| 数据库加载 | < 800 ms | 173 ms | 达标 |
+| `ext:jpg` bitmap | < 1 ms | 42.3 µs | 达标 |
+| `ext:jpg size:>1mb` | < 5 ms | 67.6 µs | 达标 |
+| `ext:jpg size:>1mb dm:lastweek` | < 8 ms | 88.5 µs | 达标 |
+| `report`（trigram） | < 20 ms | 2.15 ms | 达标 |
+| `report pdf` | < 40 ms | 2.22 ms | 达标 |
+| `*.pdf`（glob） | < 120 ms | 78.39 ms | 达标 |
+| `count ext:mp4` | < 1 ms | 38.2 µs | 达标 |
+| 空查询 + `-n 20` | < 1 ms | 37.3 µs | 达标 |
+| 索引额外体积 | < 1.5× | 1.11× / 0.46× | 达标 |
+| 查询态常驻内存 | < 400 MB | 265.8 MiB | 达标 |
 
-索引体积的两个数字分别是“序列化 NAMES”与“原始 NamePool”口径；两者都超过 1.5×，
-主因是每个核心范围字段都存未压缩的 `(value, id)`，五字段 `RANGES` 共 50.7 MB，
-`PARENT_PATHS` 再占 13.4 MB。S12 只记录拆分与后续计划（值列编码、分块、按需加载、
-路径前缀压缩），不修改数据库格式。CLI 每次调用重新加载数据库，约 183–192 ms/1M，
-所以单次命令是百毫秒级，不是 1 ms 级；交互式反复查询需要常驻进程。`info --verify`
-是显式深度校验，1M 条目约 2.1–2.2 s。
+索引体积的两个数字分别是“序列化 NAMES”与“原始 NamePool”口径，S13 后都低于 1.5×。
+S13 把 `RANGES` 的定宽 `(i64 value, u32 id)` 改为增量 varint 编码（50.7 → 12.8 MB），
+并把 `PARENT_PATHS` 改为前缀压缩（13.4 → 1.5 MB）；数据库从 110.2 MB 降到 60.3 MB。
+格式升为 MSDB v3.3，旧 v3.0–v3.2 数据库需重新 `index`。CLI 每次调用重新加载数据库，
+约 173–198 ms/1M，所以单次命令是百毫秒级，不是 1 ms 级；交互式反复查询需要常驻进程。
+`info --verify` 是显式深度校验，1M 条目约 2.2 s。
 
 同条件 FSearch core 对照（300,000 条目、单线程）：可索引的高选择性完整搜索快
 1.15–25×，count 快约 2–300×；短 needle、stop-gram、glob/regex/`path:`、稠密范围
@@ -477,10 +477,11 @@ stdout 的下游管道关闭（EPIPE，例如 `| head`）时安静退出 `0`，�
 | [`docs/benchmarks.md`](docs/benchmarks.md) | 基准口径、实测结果与调优待办 |
 | [`MIGRATION_PLAN.md`](MIGRATION_PLAN.md) | 迁移计划与设计取舍 |
 
-补漏计划按步骤验收；S01–S12 已落地，包括字节安全扫描、live 流式输出、默认 bitmap、
+补漏计划按步骤验收；S01–S13 已落地，包括字节安全扫描、live 流式输出、默认 bitmap、
 管道/信号可靠性，以及 DST、稀疏文件、真实进程差分等测试补齐。S12 补齐了可复现合成
-数据集、12 项基准、FSearch 同条件对照和加载分层；其中索引体积仍未达到 1.5× 目标
-（2.86×/1.66×），结论与后续计划见 [`docs/benchmarks.md`](docs/benchmarks.md)。明确的
+数据集、12 项基准、FSearch 同条件对照和加载分层；S13 完成 DB 格式优化，两种体积口径
+（1.11×/0.46×）和其余 11 项基准全部达标，结论见
+[`docs/benchmarks.md`](docs/benchmarks.md)。明确的
 P1/P2 扩展（Unicode casefold、libmagic 内容类型、PCRE2 正则、路径 trigram、增量监控）
 以 [`plan/补漏计划书.md`](plan/补漏计划书.md) 的状态为准。
 

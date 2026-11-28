@@ -401,6 +401,17 @@ def main():
         sections.get("names", 0) + sections.get("folders", 0) + sections.get("files", 0)
     )
     extra_ratio = (db_size - base_bytes) / base_bytes if base_bytes else None
+    # The second, looser accounting uses the raw name bytes reported by
+    # `index --stats` instead of the front-coded NAMES section.
+    name_bytes = int(build.get("stats", {}).get("name_bytes", 0))
+    name_pool_base = (
+        name_bytes + sections.get("folders", 0) + sections.get("files", 0)
+        if name_bytes
+        else 0
+    )
+    name_pool_extra_ratio = (
+        (db_size - name_pool_base) / name_pool_base if name_pool_base else None
+    )
 
     # Keep engine and CLI rows paired by query text.
     bitmap_by_query = {row["query"]: row for row in engine_runs["bitmap"]}
@@ -429,6 +440,8 @@ def main():
         "query_rss_bytes": query_rss,
         "query_count": count_ok,
         "extra_ratio": extra_ratio,
+        "name_pool_base_bytes": name_pool_base,
+        "name_pool_extra_ratio": name_pool_extra_ratio,
     }
     with open(args.json_output, "w") as handle:
         json.dump(result, handle, indent=2)
@@ -624,22 +637,19 @@ def main():
         for name, count in re.findall(r"([a-z]+)=(\d+)", stats.get("ranges", ""))
     }
     if range_counts:
-        # RANGES stores a value column and an id column per field: 5 bytes of
-        # field header plus 12 bytes per (value, id) pair.  The section header
-        # is one u32 field count.
-        lines.append(
-            "RANGES breakdown (5 B field header + 12 B per `(value, id)` pair):"
-        )
+        # Since v3.3 each field is delta-varint encoded, so the byte cost is no
+        # longer `5 + 12 * entries`; report the entry counts that drive it and
+        # keep the real byte total in the section table above.
+        lines.append("RANGES field entry counts (values are delta-varint encoded):")
         lines.append("")
-        lines.append("| Field | Entries | Bytes |")
-        lines.append("| --- | ---: | ---: |")
+        lines.append("| Field | Entries |")
+        lines.append("| --- | ---: |")
         for name, count in range_counts.items():
-            lines.append("| %s | %s | %s |" % (name, f"{count:,}", f"{5 + 12 * count:,}"))
-        lines.append("| field count | — | 4 |")
+            lines.append("| %s | %s |" % (name, f"{count:,}"))
         lines.append("")
     lines.append(
-        "Base (names + entry records): %s. Index extra: %s of the base (%.2f×; "
-        "plan budget 1.5×). Total / base: %.2f×."
+        "Base (serialized NAMES + entry records): %s. Index extra: %s of the base "
+        "(%.2f×; plan budget 1.5×). Total / base: %.2f×."
         % (
             format_bytes(base_bytes),
             format_bytes(max(0, db_size - base_bytes)),
@@ -647,6 +657,16 @@ def main():
             (db_size / base_bytes) if base_bytes else 0.0,
         )
     )
+    if name_pool_base:
+        lines.append(
+            "Raw NamePool base (name bytes + entry records): %s. Index extra: %s "
+            "of the base (%.2f×; plan budget 1.5×)."
+            % (
+                format_bytes(name_pool_base),
+                format_bytes(max(0, db_size - name_pool_base)),
+                name_pool_extra_ratio if name_pool_extra_ratio is not None else 0.0,
+            )
+        )
     lines.append("")
     lines.append("## Notes")
     lines.append("")

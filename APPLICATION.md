@@ -22,7 +22,7 @@
 
 ## 二、交付范围与工程边界
 
-**交付与核心功能。** MoonBit 库 + native CLI：`index`/`update`/`search`/`count`/`info`；查询语言（布尔、前缀修饰符、范围/日期/大小/结构字段、类别宏、glob/regex）；字典位图、范围数组、trigram 倒排；`Ids = Bitmap | Sorted` 集合代数；MSDB v3 持久化（分节、校验和、原子替换、损坏恢复）；排序/`--limit`/JSON/NUL/模板输出。补漏计划 S01–S12 已按步骤交付；S12 的 12 项基准中 11 项达标，索引体积 2.86×/1.66× 未达 1.5× 目标（原因与后续计划见 [docs/benchmarks.md](docs/benchmarks.md)）。测试数量由每次质量门禁实际输出，不写死。
+**交付与核心功能。** MoonBit 库 + native CLI：`index`/`update`/`search`/`count`/`info`；查询语言（布尔、前缀修饰符、范围/日期/大小/结构字段、类别宏、glob/regex）；字典位图、范围数组、trigram 倒排；`Ids = Bitmap | Sorted` 集合代数；MSDB v3 持久化（分节、校验和、原子替换、损坏恢复）；排序/`--limit`/JSON/NUL/模板输出。补漏计划 S01–S13 已按步骤交付；1,030,056 条目主口径上 12 项基准全部达标，索引额外体积 1.11×（序列化 NAMES）/ 0.46×（原始 NamePool）（见 [docs/benchmarks.md](docs/benchmarks.md)）。测试数量由每次质量门禁实际输出，不写死。
 
 **不做。** 不做 GUI；不做文件内容全文检索；不做 Windows MFT/USN 与 Windows 路径语义；不做分布式分片；v1 只做 ASCII 大小写折叠；`update` 当前全量重建，watcher 增量更新留到后续。
 
@@ -39,7 +39,7 @@
 ## 四、预期使用场景
 
 1. **monorepo 清理**：`moonsearch index -r ~/work/repo` 建一次索引，之后反复查 `folder:node_modules`、`ext:log size:>10mb dm:lastmonth`，用 `--null` 交给删除脚本；`find` 每次都要重走几十万条目。
-2. **编辑器快速打开**：库嵌入编辑器，启动加载一次（100 万条约 0.18–0.19 s），按键查 `report file:ext:md`，`-n 20` 返回自然序前 20 条；可索引查询 36 µs–9.1 ms，纯 glob 约 73 ms。
+2. **编辑器快速打开**：库嵌入编辑器，启动加载一次（100 万条约 0.17–0.20 s），按键查 `report file:ext:md`，`-n 20` 返回自然序前 20 条；可索引查询 38 µs–10.8 ms，纯 glob 约 78 ms。
 3. **CI 产物审计**：`moonsearch count 'size:>100mb ext:zip dm:lastweek'`，按退出码判断是否遗留大产物；`--json` 输出清单，固定索引让同一提交的检查可复现。
 
 ## 五、实测、证据与仓库
@@ -58,8 +58,8 @@
 | `path:src` | 150,760 | 66.992 | 105.228 | 105.936 | 0.63× |
 | `size:>1kb`（稠密） | 283,530 | 4.578 | 15.082 | 15.741 | 0.29× |
 
-完整表中，选择性高且可索引的完整搜索相对 FSearch 单线程快 1.15–24.67×，count 快约 2–300×；退化查询的 `FSearch/full` 为 0.26–0.63（moonsearch 慢 1.6–3.8×）。`source map` 只有 614 命中却要 2.439 ms，`package.json` 0 命中只要 0.035 ms：成本由 posting 长度和候选规模决定，不由命中数决定。短 needle、stop-gram、glob/regex/`path:`、稠密范围退化为 O(N)，完整搜索可能比 FSearch 慢。代价：300k 合成树构建 5.93 s（FSearch 3.87 s 是内存索引，不建 trigram、不写库）、加载 55.3 ms；1,030,056 条目上（Apple M4 Pro，release，热缓存）构建 28.4 s、加载 183 ms、查询态 332.4 MiB，索引额外体积 2.86×/1.66×（未达 1.5×，拆分与后续计划见基准文档）。FSearch 的绝对值随机器负载波动，倍数取 11 次采样的同会话测量。完整表格、原始 TSV 与 harness 见 [docs/benchmarks.md](docs/benchmarks.md) §6 与 [bench/fsearch-compare/](bench/fsearch-compare/)；2026-11-18 的私有 297,595 条目快照只作历史补充，不替代该主口径。
+完整表中，选择性高且可索引的完整搜索相对 FSearch 单线程快 1.15–24.67×，count 快约 2–300×；退化查询的 `FSearch/full` 为 0.26–0.63（moonsearch 慢 1.6–3.8×）。`source map` 只有 614 命中却要 2.439 ms，`package.json` 0 命中只要 0.035 ms：成本由 posting 长度和候选规模决定，不由命中数决定。短 needle、stop-gram、glob/regex/`path:`、稠密范围退化为 O(N)，完整搜索可能比 FSearch 慢。代价：300k 合成树构建 5.93 s（FSearch 3.87 s 是内存索引，不建 trigram、不写库）、加载 55.3 ms；1,030,056 条目上（Apple M4 Pro，release，热缓存）构建 28.4 s、加载 173 ms、查询态 265.8 MiB，索引额外体积 1.11×/0.46×（两种口径都低于 1.5×，拆分见基准文档）。FSearch 的绝对值随机器负载波动，倍数取 11 次采样的同会话测量。完整表格、原始 TSV 与 harness 见 [docs/benchmarks.md](docs/benchmarks.md) §6 与 [bench/fsearch-compare/](bench/fsearch-compare/)；2026-11-18 的私有 297,595 条目快照只作历史补充，不替代该主口径。
 
-https://github.com/q2316367743/moonsearch。不少于 16 个有效提交（2026-11-11 起，首个提交 `93f613a`），已沿 S01–S12 路线交付，每次是实质增量（实现、测试、文档或 CI）；没有空提交或凑数拆分。S13–S14 尚未声称完成。CI 跑 `moon check`、`fmt --check`、`test`、`testcli`。
+https://github.com/q2316367743/moonsearch。不少于 16 个有效提交（2026-11-11 起，首个提交 `93f613a`），已沿 S01–S13 路线交付，每次是实质增量（实现、测试、文档或 CI）；没有空提交或凑数拆分。CI 跑 `moon check`、`fmt --check`、`test`、`testcli`。
 
-后续：发布 mooncakes + 嵌入示例；常驻进程/共享缓存消掉每次 CLI 约 0.2 s 的加载；watcher 增量更新；`RANGES` 值列编码/分块、`PARENT_PATHS` 前缀压缩与 mmap，把索引额外体积从 2.86×/1.66× 压到 1.5× 以内。
+后续：发布 mooncakes + 嵌入示例；常驻进程/共享缓存消掉每次 CLI 约 0.17–0.20 s 的加载；watcher 增量更新；稠密范围切片与 `*.ext` glob 快路径等查询侧优化。S13 已完成 `RANGES` 增量 varint 与 `PARENT_PATHS` 前缀压缩。

@@ -532,3 +532,14 @@ fn write_varint(buffer : @buffer.Buffer, value : UInt32) -> Unit {
   }
   buffer.write_byte(rest.to_byte())
 }
+
+///|
+/// Write one unsigned LEB128 value that may use all 64 bits.
+fn write_varint64(buffer : @buffer.Buffer, value : UInt64) -> Unit {
+  let mut rest = value
+  while rest >= 0x80UL {
+    buffer.write_byte(((rest & 0x7FUL) | 0x80UL).to_byte())
+    rest = rest >> 7
+  }
+  buffer.write_byte(rest.to_byte())
+}

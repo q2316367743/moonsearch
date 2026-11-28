@@ -180,6 +180,13 @@ fn assert_trigrams_equal(
 }
 
 ///|
+/// Little-endian u16 used by the database test fixture rewriter.
+fn put_test_u16(bytes : Array[Byte], offset : Int32, value : UInt16) -> Unit {
+  bytes[offset] = (value.to_uint() & 0xFFU).to_byte()
+  bytes[offset + 1] = ((value.to_uint() >> 8) & 0xFFU).to_byte()
+}
+
+///|
 /// Little-endian u32 used by the database test fixture rewriter.
 fn put_test_u32(bytes : Array[Byte], offset : Int32, value : UInt32) -> Unit {
   for index in 0..<4 {
@@ -754,7 +761,7 @@ test "exclude section validates tags, UTF-8, regexes, counts, and boundaries" {
 }
 
 ///|
-test "v3.1 requires excludes while legacy v3.0 loads with an empty snapshot" {
+test "v3.3 requires excludes while a v3.2 database must be rebuilt" {
   let original = encoded(sample_index())
   let (header, sections) = database_parts(original)
   let legacy_sections : Array[(Int32, Bytes)] = []
@@ -770,12 +777,33 @@ test "v3.1 requires excludes while legacy v3.0 loads with an empty snapshot" {
       assert_true(message.contains("missing excludes section"))
     other => abort("expected a missing EXCLUDES error, got \{other.message()}")
   }
-  header[6] = b'\x00'
-  header[7] = b'\x00'
-  let legacy = rebuild_database(header, legacy_sections)
-  let loaded = decoded(legacy)
-  assert_eq(loaded.excludes().length(), 0)
-  assert_eq(loaded.entry_count(), 7)
+
+  // The v3.2 RANGES and PARENT_PATHS layouts differ from v3.3, so a lower
+  // minor version is rejected up front instead of decoded with the wrong
+  // record width. The message tells the user to rebuild.
+  let (legacy_header, valid_sections) = database_parts(original)
+  legacy_header[6] = b'\x02'
+  legacy_header[7] = b'\x00'
+  let legacy = rebuild_database(legacy_header, valid_sections)
+  let legacy_error = database_error(legacy)
+  match legacy_error {
+    @index.DbError::UnsupportedVersion(major~, minor~) => {
+      assert_eq(major, 3)
+      assert_eq(minor, 2)
+      assert_true(legacy_error.message().contains("rebuild the index"))
+    }
+    other => abort("expected UnsupportedVersion(3, 2), got \{other.message()}")
+  }
+  match database_info_error(legacy) {
+    @index.DbError::UnsupportedVersion(major~, minor~) => {
+      assert_eq(major, 3)
+      assert_eq(minor, 2)
+    }
+    other =>
+      abort(
+        "expected UnsupportedVersion(3, 2) from info, got \{other.message()}",
+      )
+  }
 }
 
 ///|
@@ -854,7 +882,7 @@ test "header follows the documented layout" {
   assert_eq(bytes.exact_view(start=0, end=4), b"MSDB"[:])
   assert_eq(bytes[4], b'\x03')
   assert_eq(bytes[5], b'\x00')
-  assert_eq(bytes[6], b'\x02')
+  assert_eq(bytes[6], b'\x03')
   assert_eq(bytes[8], b'\x01')
   assert_eq(get_test_u32(bytes, 36), 0U)
   assert_eq(get_test_u32(bytes, 44), 7U)
@@ -966,7 +994,7 @@ test "database info reads the header without loading the store" {
     err => abort(err.message())
   }
   assert_eq(info.format_major, 3)
-  assert_eq(info.format_minor, 2)
+  assert_eq(info.format_minor, 3)
   assert_eq(info.folder_count, 2)
   assert_eq(info.file_count, 5)
   assert_eq(info.entry_count(), 7)
@@ -1115,12 +1143,83 @@ test "full verification rejects range values that no longer match Store" {
     }
   }
   let ranges = fuzz_copy(payload.to_owned())
-  // RANGES starts with count, tag, length, then the first i64 value. Moving the
-  // first zero-sized folder to -1 preserves structural ordering.
-  put_test_i64(ranges, 9, -1L)
+  // RANGES starts with the field count, then the first field's tag, entry
+  // count, and body length (9 bytes), so the first i64 value is at offset 13.
+  // Moving the first zero-sized entry to -1 preserves the sort order.
+  put_test_i64(ranges, 13, -1L)
   assert_semantic_tamper(
     replace_section(bytes, 8, Bytes::from_array(ranges[:])),
     "size range values",
+  )
+}
+
+///|
+test "range payloads reject truncated, trailing, and oversized bodies" {
+  let original = encoded(sample_index())
+  let (_, sections) = database_parts(original)
+  let mut ranges = b""
+  for (kind, data) in sections {
+    if kind == 8 {
+      ranges = data
+    }
+  }
+  // One byte short of the last declared body.
+  let shorter = ranges.exact_view(start=0, end=ranges.length() - 1).to_owned()
+  assert_true(
+    database_error(replace_section(original, 8, shorter))
+    is @index.DbError::Truncated,
+  )
+  // A trailing byte leaves the section longer than the declared bodies.
+  let longer : Array[Byte] = []
+  for byte in ranges {
+    longer.push(byte)
+  }
+  longer.push(b'\x00')
+  assert_true(
+    database_error(replace_section(original, 8, Bytes::from_array(longer[:])))
+    is @index.DbError::Corrupt(_),
+  )
+  // A declared body length past the section is rejected before decoding.
+  let bad_length = fuzz_copy(ranges)
+  put_test_u32(bad_length, 9, 0x7FFFFFFFU)
+  assert_true(
+    database_error(
+      replace_section(original, 8, Bytes::from_array(bad_length[:])),
+    )
+    is @index.DbError::Truncated,
+  )
+}
+
+///|
+test "parent paths reject a bad prefix and an oversized path" {
+  let original = encoded(sample_index())
+  let (_, sections) = database_parts(original)
+  let mut payload = b""
+  for (kind, data) in sections {
+    if kind == 11 {
+      payload = data
+    }
+  }
+  // The first record has no predecessor, so any non-zero prefix is invalid.
+  let bad_prefix = fuzz_copy(payload)
+  put_test_u16(bad_prefix, 4, 1U.to_uint16())
+  assert_true(
+    database_error(
+      replace_section(original, 11, Bytes::from_array(bad_prefix[:])),
+    )
+    is @index.DbError::Corrupt(_),
+  )
+  // prefix + suffix must stay within the single-name limit.
+  let first_suffix = get_test_u16(payload, 6).to_int()
+  let second = 12 + first_suffix
+  let oversized = fuzz_copy(payload)
+  put_test_u16(oversized, second, 1U.to_uint16())
+  put_test_u16(oversized, second + 2, 65535U.to_uint16())
+  assert_true(
+    database_error(
+      replace_section(original, 11, Bytes::from_array(oversized[:])),
+    )
+    is @index.DbError::Corrupt(_),
   )
 }
 
@@ -1230,11 +1329,12 @@ test "parent paths are required, structurally checked, and semantically verified
 
   let duplicate_id = fuzz_copy(payload)
   let duplicate_bytes = Bytes::from_array(duplicate_id[:])
-  let first_length = get_test_u32(duplicate_bytes, 4).reinterpret_as_int()
-  let first_id = get_test_u32(duplicate_bytes, 8 + first_length)
-  let second = 12 + first_length
-  let second_length = get_test_u32(duplicate_bytes, second).reinterpret_as_int()
-  put_test_u32(duplicate_id, second + 4 + second_length, first_id)
+  // Record: prefix u16, suffix u16, suffix bytes, folder id u32.
+  let first_suffix = get_test_u16(duplicate_bytes, 6).to_int()
+  let first_id = get_test_u32(duplicate_bytes, 8 + first_suffix)
+  let second = 12 + first_suffix
+  let second_suffix = get_test_u16(duplicate_bytes, second + 2).to_int()
+  put_test_u32(duplicate_id, second + 4 + second_suffix, first_id)
   assert_true(
     database_error(
       replace_section(original, 11, Bytes::from_array(duplicate_id[:])),
@@ -1243,7 +1343,7 @@ test "parent paths are required, structurally checked, and semantically verified
   )
 
   let changed_path = fuzz_copy(payload)
-  let path_byte = second + 4 + second_length - 1
+  let path_byte = second + 4 + second_suffix - 1
   changed_path[path_byte] = (changed_path[path_byte].to_uint() ^ 1U).to_byte()
   assert_semantic_tamper(
     replace_section(original, 11, Bytes::from_array(changed_path[:])),
