@@ -46,10 +46,11 @@ S13 把 `RANGES` 的定宽 `(i64 value, u32 id)` 改为增量 varint 编码（50
 `info --verify` 是显式深度校验，1M 条目约 2.2 s。
 
 同条件 FSearch core 对照（300,000 条目、单线程）：可索引的高选择性完整搜索快
-1.15–25×，count 快约 2–300×；短 needle、stop-gram、glob/regex/`path:`、稠密范围
-不占优。构建成本高于 FSearch 的内存索引（300k：5.93 s 对 3.87 s），因为它额外建
-trigram 并写持久库。FSearch 绝对值随机器负载波动，倍数取当日同会话测量。完整表格与
-复现命令见 [`docs/benchmarks.md`](docs/benchmarks.md) §6 与
+1.15–25×，count 路径 0.032–4.097 ms、FSearch 同查询 3.007–10.965 ms；短 needle、
+stop-gram、glob/regex/`path:`、稠密范围不占优。构建成本高于 FSearch 的内存索引
+（300k：5.93 s 对 3.87 s），因为它额外建 trigram 并写持久库。FSearch 绝对值随机器
+负载波动，倍数取当日同会话测量。完整表格与复现命令见
+[`docs/benchmarks.md`](docs/benchmarks.md) §6 与
 [`bench/fsearch-compare/`](bench/fsearch-compare/)。
 
 ## 安装
@@ -60,6 +61,8 @@ moon install q2316367743/moonsearch/cmd/moonsearch
 
 `moon install` 从 mooncakes 取源码并在本机编译，可执行文件装进 `$HOME/.moon/bin`
 （Windows 为 `%USERPROFILE%\.moon\bin`），需要 MoonBit 工具链与 C 编译器。
+最低工具链要求 **moonc ≥ 1.0.0-rc1**（本仓库实测环境：`moon 0.1.20261126` /
+`moonc v1.0.0-rc1+3c0520448`）。
 
 每个 Release 也附带预编译包：
 

@@ -5,6 +5,9 @@
 
 ## 发版步骤
 
+工具链：最低要求 **moonc ≥ 1.0.0-rc1**（本仓库实测环境：`moon 0.1.20261126` /
+`moonc v1.0.0-rc1+3c0520448`）。
+
 1. 同步改两处版本号：
    - `moon.mod` 的 `version`
    - `src/core/version.mbt` 的 `VERSION`
