@@ -100,6 +100,10 @@ moonsearch count 'ext:mp4'
 moonsearch info --verify
 ```
 
+库也能直接嵌入：`examples/embed/` 用 facade 包的公开接口走一遍“建索引 → 落盘 → 打开数据库
+→ 编译查询 → 执行”的闭环，`moon run examples/embed --target native` 即可运行，见
+[`examples/embed/README.md`](examples/embed/README.md)。
+
 ## 命令
 
 ```text

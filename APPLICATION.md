@@ -62,4 +62,4 @@
 
 https://github.com/q2316367743/moonsearch。不少于 16 个有效提交（2026-11-11 起，首个提交 `93f613a`），已沿 S01–S13 路线交付，每次是实质增量（实现、测试、文档或 CI）；没有空提交或凑数拆分。CI 跑 `moon check`、`fmt --check`、`test`、`testcli`。
 
-后续：发布 mooncakes + 嵌入示例；常驻进程/共享缓存消掉每次 CLI 约 0.17–0.20 s 的加载；watcher 增量更新；稠密范围切片与 `*.ext` glob 快路径等查询侧优化。S13 已完成 `RANGES` 增量 varint 与 `PARENT_PATHS` 前缀压缩。
+发布：`0.1.0` 与 `0.2.0` 均已发布到 mooncakes.io（`0.2.0` 发布于 2026-11-28，build_status success），嵌入使用示例见 [examples/embed/](examples/embed/)。后续：常驻进程/共享缓存消掉每次 CLI 约 0.17–0.20 s 的加载；watcher 增量更新；稠密范围切片与 `*.ext` glob 快路径等查询侧优化。S13 已完成 `RANGES` 增量 varint 与 `PARENT_PATHS` 前缀压缩。
