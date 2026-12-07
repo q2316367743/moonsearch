@@ -276,6 +276,22 @@ fn database_parts(bytes : Bytes) -> (Array[Byte], Array[(Int32, Bytes)]) {
 }
 
 ///|
+/// Byte range of one section payload in a database fixture.
+fn section_range(bytes : Bytes, wanted_kind : Int32) -> (Int32, Int32) {
+  let count = get_test_u32(bytes, 60).reinterpret_as_int()
+  for index in 0..<count {
+    let entry = 64 + index * 20
+    if get_test_u32(bytes, entry).reinterpret_as_int() == wanted_kind {
+      return (
+        get_test_u64(bytes, entry + 4).to_int(),
+        get_test_u64(bytes, entry + 12).to_int(),
+      )
+    }
+  }
+  abort("missing section \{wanted_kind}")
+}
+
+///|
 /// Rebuild a database with valid metadata/full CRCs after a structural mutation.
 fn rebuild_database(
   header : Array[Byte],
@@ -950,7 +966,7 @@ test "every truncation is rejected without a panic" {
 }
 
 ///|
-test "every single-byte flip fails full verification" {
+test "every single-byte flip fails crc and full verification" {
   let bytes = encoded(sample_index())
   for offset in 0..<bytes.length() {
     let flipped : Array[Byte] = []
@@ -965,7 +981,47 @@ test "every single-byte flip fails full verification" {
       _ => Ok(())
     }
     assert_true(outcome is Err(_))
+    let crc_outcome = try @index.Index::from_bytes(mutated[:], crc=true) catch {
+      _ => Err(())
+    } noraise {
+      _ => Ok(())
+    }
+    assert_true(crc_outcome is Err(_))
   }
+}
+
+///|
+/// A payload mutation that the cheapest load accepts must still fail `crc=true`
+/// before any semantic rebuild. This is the guarantee persisted searches rely
+/// on: damaged names cannot become an ordinary empty result.
+test "crc verification rejects payload mutations the cheapest load accepts" {
+  let bytes = encoded(sample_index())
+  let (names_offset, names_length) = section_range(bytes, 3)
+  let mut demonstrated = false
+  for offset in names_offset..<(names_offset + names_length) {
+    let flipped : Array[Byte] = []
+    for index in 0..<bytes.length() {
+      flipped.push(bytes[index])
+    }
+    flipped[offset] = (flipped[offset].to_int() ^ 0x01).to_byte()
+    let mutated = Bytes::from_array(flipped[:])
+    let cheap = try @index.Index::from_bytes(mutated[:]) catch {
+      _ => Err(())
+    } noraise {
+      _ => Ok(())
+    }
+    if cheap is Ok(_) {
+      let checked = try @index.Index::from_bytes(mutated[:], crc=true) catch {
+        _ => Err(())
+      } noraise {
+        _ => Ok(())
+      }
+      assert_true(checked is Err(_))
+      demonstrated = true
+      break
+    }
+  }
+  assert_true(demonstrated)
 }
 
 ///|
@@ -1694,5 +1750,41 @@ async test "an oversized database is rejected by stat before reading" {
     _ => Ok(())
   }
   assert_true(info is Err(@index.DbError::TooLarge(_)))
+  @fs.remove(dir, recursive=true)
+}
+
+///|
+async test "read_database verifies the payload checksum by default" {
+  let dir = @fs.tmpdir(prefix="moonsearch-default-crc")
+  let database = "\{dir}/index.msdb"
+  let index = sample_index()
+  index.write_database(database) catch {
+    err => abort(err.message())
+  }
+  let bytes = @fs.read_binary(database)
+  let (names_offset, names_length) = section_range(bytes, 3)
+  let flipped : Array[Byte] = []
+  for position in 0..<bytes.length() {
+    flipped.push(bytes[position])
+  }
+  let target = names_offset + names_length - 1
+  flipped[target] = (flipped[target].to_int() ^ 0x01).to_byte()
+  @fs.write_binary(database, Bytes::from_array(flipped[:]))
+  let checked = try @index.Index::read_database(database) catch {
+    err => Err(err)
+  } noraise {
+    _ => Ok(())
+  }
+  match checked {
+    Err(@index.DbError::Corrupt(message)) =>
+      assert_true(message.contains("checksum"))
+    _ => abort("expected the default file read to reject the damaged payload")
+  }
+  let unchecked = try @index.Index::read_database(database, crc=false) catch {
+    err => Err(err)
+  } noraise {
+    _ => Ok(())
+  }
+  assert_true(unchecked is Ok(_))
   @fs.remove(dir, recursive=true)
 }

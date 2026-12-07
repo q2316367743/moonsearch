@@ -293,7 +293,9 @@ async fn scan_store(
 ///
 /// `--live` scans the roots and does not touch the database. Otherwise the
 /// persisted index is loaded as-is: the dictionary, range indexes, and trigram
-/// postings come back without a rebuild. `--auto-index` scans and writes the
+/// postings come back without a rebuild. The full-file checksum is verified by
+/// default so a damaged payload cannot turn a real hit into an ordinary empty
+/// result; `--no-verify` opts out for speed. `--auto-index` scans and writes the
 /// database first when it is missing. A plain search with no database is a
 /// usage error that names the command which creates one.
 async fn query_source(
@@ -314,8 +316,9 @@ async fn query_source(
   }
   let exists = @fs.exists(database) catch { _ => false }
   if exists {
+    let crc = !flag_set(matches, "no-verify")
     let loaded : Result[@index.Index, String] = Ok(
-      @index.Index::read_database(database, eager~),
+      @index.Index::read_database(database, crc~, eager~),
     ) catch {
       err => Err("error: \{err.message()}")
     }

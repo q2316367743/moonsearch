@@ -5,6 +5,18 @@ This is a [MoonBit](https://docs.moonbitlang.com) project.
 You can browse and install extra skills here:
 <https://github.com/moonbitlang/skills>
 
+## 项目铁律
+
+- **`APPLICATION.md` 是已提交的申报材料，禁止修改**：包括正文、数字、表格和措辞。
+  如果实现与申报书不一致，只在计划书和实现文档里记录差异，不回写申报书。
+- **开发目标以计划书为准**：
+  - `MIGRATION_PLAN.md` 是主计划书，定义架构、性能目标与建设线 S01–S14；
+  - `plan/补漏计划书.md` 是补漏/验收计划书，定义补漏线 S01–S13 与验收清单；
+  - 两者冲突时，以 `MIGRATION_PLAN.md` 的 §10 性能目标与 §11 建设步骤为准，并在
+    补漏计划书中记录差异。
+- 持久化格式、CLI 契约等实现细节以 `docs/` 和源码为准；计划书中的设计草案若已
+  被实现取代，应标注「历史草案」而不是继续当作当前规范。
+
 ## Project Structure
 
 - MoonBit packages are organized per directory; each directory contains a

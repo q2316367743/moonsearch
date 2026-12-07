@@ -33,7 +33,7 @@ query: ext:md size:>1kb -> 1 hit(s)
 | `exec_scan` | `src/exec/scan.mbt`，facade 再导出 | 是。线性扫描引擎，同时是位图引擎的 oracle |
 | `Store::entry_path` | `src/core/store.mbt` | 是 |
 
-以上都是 0.2.0 已发布到 mooncakes.io 的接口（`src/pkg.generated.mbti` 可见），不是
+以上接口自 0.2.0 起已发布到 mooncakes.io，0.3.0 保持同一公开接口（`src/pkg.generated.mbti` 可见），不是
 whitebox 测试或 `src/testkit` 专用代码。库在 0.x 阶段按语义化版本演进：补丁版不改接口，
 次版本可能调整签名。
 

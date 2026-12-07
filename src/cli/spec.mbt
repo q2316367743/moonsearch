@@ -124,6 +124,10 @@ fn filter_flags() -> Array[@argparse.FlagArg] {
       "auto-index",
       about="Build the index first when the database is missing",
     ),
+    @argparse.FlagArg(
+      "no-verify",
+      about="Skip the database checksum check when loading the index",
+    ),
     @argparse.FlagArg("compat", about="Reproduce upstream query error recovery"),
   ]
 }

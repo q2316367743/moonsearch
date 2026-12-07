@@ -30,7 +30,7 @@ S08 的范围索引 `Ranges` 与 S09 的 trigram 倒排 `TrigramIndex`。它依�
 | `index.mbt` | S10：`Index` 聚合（store + dict + ranges + trigram） |
 | `db_format.mbt` | S12：MSDB 常量、`DbReader`、CRC-32、header/section table 校验 |
 | `db_write.mbt` | S12：`Index::to_bytes`，各 section 编码与原子写入用的字节布局 |
-| `db_read.mbt` | S12：`Index::from_bytes`、`DbInfo::from_bytes` 与逐段校验 |
+| `db_read.mbt` | S12：`Index::from_bytes`、`DbInfo::from_bytes`、`crc`/`verify` 分层与逐段校验 |
 | `db.mbt` | S12：`DbError`、文件读写、写锁与原子替换、`info` 读取入口 |
 | `db_test.mbt` | S12：往返、逐截断/逐字节翻转、garbage 输入 |
 | `db_fuzz_test.mbt` | S13：随机多操作变异、garbage 缓冲、`verify=false` 的越界探测；S11 操作/时间预算 |
@@ -372,15 +372,19 @@ Index::from_bytes:
   validate_semantics  仅 verify=true：从 Store 重算 Dict/RANGES/POSTINGS 并比对
 ```
 
-- 每次读取先校验 header + section table 的 `metadata_crc`；`verify=true` 再校验覆盖
-  全部载荷的 `full_crc`。
+- 每次读取先校验 header + section table 的 `metadata_crc`；`crc=true` 再校验覆盖全部
+  载荷的 `full_crc`，只做一次线性扫描、不重建派生索引；`verify=true` 隐含该检查，并在
+  之后执行 `validate_semantics`。文件入口 `Index::read_database` 默认 `crc=true`；
+  低层 `Index::from_bytes` 默认 `crc=false`，由调用方选择。CLI `search`/`count` 默认
+  `crc=true`，`--no-verify` 退回 metadata-only 加载；`update` 读取旧库的
+  roots/excludes 时也使用 `crc=true`。
 - 所有 section 读取使用带边界检查的 `DbReader`，长度字段先检查再分配；损坏输入返回
   `DbError`，不会触发数组越界或 `panic`。
 - 父链环检测保证 `folder_path` 的向上遍历终止；`ORDER` 排列校验保证查询不会拿到
   越界 id。
 - `DbInfo::from_bytes` 默认只解析 header、section table 和 NAMES 计数，供 `info` 在不
-  加载存库的情况下报告版本、条目数、根数、文件大小与各 section 大小；`verify=true`
-  会完整解码并执行 `validate_semantics`。
+  加载存库的情况下报告版本、条目数、根数、文件大小与各 section 大小；`crc=true` 只
+  校验 full CRC，`verify=true` 会完整解码并执行 `validate_semantics`。
 - EXCLUDES 保存扫描规则快照并由 `Index::excludes()` 暴露；CLI `update` 在 CLI/配置未提供
   规则时复用它。旧 v3.0 缺 section 时加载为空集。
 

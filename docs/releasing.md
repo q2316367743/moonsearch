@@ -12,7 +12,7 @@
    - `moon.mod` 的 `version`
    - `src/core/version.mbt` 的 `VERSION`
 2. 提交并推送到 `master`，等 CI 通过。
-3. 在 GitHub 创建 Release，tag 用 `v<version>`（如 `v0.2.0`），指向 `master`，
+3. 在 GitHub 创建 Release，tag 用 `v<version>`（如 `v0.3.0`），指向 `master`，
    然后发布。工作流自动触发。
 
 tag 只是标记：mooncakes.io 的版本号来自 `moon.mod`。工作流会先校验

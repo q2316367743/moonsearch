@@ -1,5 +1,8 @@
 # moonsearch benchmark results
 
+> 历史记录：本次运行使用 MSDB v2.0（0.1.0 时代格式）。当前交付为 MSDB v3.3，
+> 读取器不支持 v2.0，需重新 `index`；本表只作历史对照，不代表当前格式的基准。
+
 Generated: `2026-11-18T04:48:26+00:00`
 
 ## Dataset

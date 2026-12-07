@@ -12,9 +12,9 @@
 | `invocation.mbt` | `Command`、`Invocation`、`parse` 与默认子命令 `search` |
 | `run.mbt` | `CliResult`、退出码映射、子命令分发 |
 | `database.mbt` | 数据库路径解析：`-D`、`MOONSEARCH_DATABASE`、XDG/HOME/LOCALAPPDATA 默认值 |
-| `index_command.mbt` | `index` / `update`：扫描、构建 `@index.Index`、原子写库、汇总与 `--stats` |
-| `search_command.mbt` | `search` / `count`：查询构建、索引来源、引擎选择、排序、格式化、诊断 |
-| `info_command.mbt` | `info`：只读 header/section table，报告版本、条目数、大小与校验状态 |
+| `index_command.mbt` | `index` / `update`：扫描、构建 `@index.Index`、原子写库、汇总与 `--stats`；读取旧库快照时校验 full CRC |
+| `search_command.mbt` | `search` / `count`：查询构建、索引来源、默认 full CRC 校验、`--no-verify`、引擎选择、排序、格式化、诊断 |
+| `info_command.mbt` | `info`：只读 header/section table，报告版本、条目数、大小与校验状态；`--verify` 做深语义校验 |
 | `cli_test.mbt` | 进程内 CLI 测试：help golden、参数错误、真实目录端到端、两引擎对拍 |
 | `database_wbtest.mbt` | 白盒测试：`resolve_home` / `resolve_data_home` 的平台回退顺序 |
 | `differential_test.mbt` | S13：三层语料在持久化库、`--no-trigram` 库、`--live` 与全部输出选项上的端到端字节对拍 |
@@ -40,7 +40,8 @@ argv
   → query_source
       --live --engine scan : scan_stream 边遍历边匹配，不建 Store
       --live --engine bitmap: 完整扫描 → Store → Index::build（内存索引）
-      数据库存在      : Index::read_database → 字典/范围/posting 原样恢复
+      数据库存在      : Index::read_database(crc=true) → 全文件校验后恢复字典/范围/posting
+                        `--no-verify` 跳过 full CRC，退回 metadata-only 加载
       数据库缺失      : --auto-index 时扫描 → 建 Index → 原子写库；否则报错并提示 index
   → 引擎
       scan（流式）: 目录内按名字排序的 DFS；谓词求值后逐条写 stdout；
@@ -66,9 +67,11 @@ live scan 的 `--limit` 在输出达到上限后停止后续目录列举；带 `
 区间，提前停止时报告 `scan: partial`。
 
 `index`/`update` 完成扫描后构建同一个 `@index.Index`，再用
-`Index::write_database` 做原子替换：临时文件 + `sync` + `rename`。`info` 默认只读
-header 与 section table；`--verify` 额外校验全文件 CRC，并从 Store 重算全部派生索引。
-`update` 在 CLI/配置未提供排除规则时复用数据库 `EXCLUDES` 快照。`index` 总是构建并持久化
+`Index::write_database` 做原子替换：临时文件 + `sync` + `rename`。`search`/`count`
+加载持久化库时默认校验 full CRC，损坏载荷以退出码 2 失败，不会伪装成正常的空结果；
+`--no-verify` 跳过该校验。`info` 默认只读 header 与 section table；`--verify` 额外校验
+全文件 CRC，并从 Store 重算全部派生索引。`update` 在 CLI/配置未提供排除规则时复用
+数据库 `EXCLUDES` 快照，读取该快照同样校验 full CRC。`index` 总是构建并持久化
 五个核心范围字段；`--fast-fields`（默认 `size,mtime`）额外选择两个可选 child-count 字段，
 并控制 `search`/`count` 加载数据库时立即解码哪些字段。未选可选字段明确退化为 scan。
 默认数据库路径为

@@ -2,18 +2,27 @@
 /// Decode a whole index from the MSDB v3 byte layout.
 ///
 /// The loader validates the header, the section table, both checksums (the
-/// metadata one always, the full one when `verify` is set), and every reference
-/// before installing it: name indexes, parent ids, order ids, dictionary ids,
-/// range ids, and posting ids all have to stay inside the store-wide id space.
-/// Ids and posting decoding share a bounded, caller-overridable resource budget.
-/// Any violation becomes a `DbError`; nothing panics.
+/// metadata one always, the full one when `crc` or `verify` is set), and every
+/// reference before installing it: name indexes, parent ids, order ids,
+/// dictionary ids, range ids, and posting ids all have to stay inside the
+/// store-wide id space. Ids and posting decoding share a bounded,
+/// caller-overridable resource budget. Any violation becomes a `DbError`;
+/// nothing panics.
+///
+/// `crc=true` authenticates every byte before the checksum trailer without
+/// rebuilding derived structures. `verify=true` implies that check and also
+/// recomputes the dictionary, range indexes, parent paths, and trigram postings
+/// from the restored Store. A search that must not turn payload corruption into
+/// a silent empty result should pass `crc=true`; `verify=true` is the slower
+/// deep audit used by `info --verify`.
 pub fn Index::from_bytes(
   bytes : BytesView,
   verify~ : Bool = false,
+  crc~ : Bool = false,
   budget~ : @ids.IdsDecodeBudget? = None,
   eager~ : RangeFieldSet = RangeFieldSet::all(),
 ) -> Index raise DbError {
-  decode_index(bytes, verify~, budget~, eager~).0
+  decode_index(bytes, verify~, crc~, budget~, eager~).0
 }
 
 ///|
@@ -23,10 +32,11 @@ pub fn Index::from_bytes(
 fn decode_index(
   bytes : BytesView,
   verify~ : Bool,
+  crc~ : Bool,
   budget~ : @ids.IdsDecodeBudget?,
   eager~ : RangeFieldSet,
 ) -> (Index, DbEnvelope) raise DbError {
-  let envelope = parse_envelope(bytes, verify~)
+  let envelope = parse_envelope(bytes, full_crc=verify || crc)
   let total = envelope.folder_count + envelope.file_count
   let decode_budget = match budget {
     Some(value) => value
@@ -63,17 +73,25 @@ fn decode_index(
 }
 
 ///|
-/// Read header-level information. The default stays lightweight; `verify=true`
-/// fully decodes the index and recomputes every derived structure before the
-/// command is allowed to report the database as verified.
+/// Read header-level information. The default stays lightweight; `crc=true`
+/// additionally authenticates every payload byte, and `verify=true` fully
+/// decodes the index and recomputes every derived structure before the command
+/// is allowed to report the database as verified.
 pub fn DbInfo::from_bytes(
   bytes : BytesView,
   verify~ : Bool = false,
+  crc~ : Bool = false,
 ) -> DbInfo raise DbError {
   let envelope = if verify {
-    decode_index(bytes, verify=true, budget=None, eager=RangeFieldSet::all()).1
+    decode_index(
+      bytes,
+      verify=true,
+      crc=true,
+      budget=None,
+      eager=RangeFieldSet::all(),
+    ).1
   } else {
-    parse_envelope(bytes, verify=false)
+    parse_envelope(bytes, full_crc=crc)
   }
   for
     kind in [

@@ -571,13 +571,13 @@ fn section_reader(bytes : BytesView, section : DbSection) -> DbReader {
 ///|
 /// Validate the header and section table, then return them.
 ///
-/// `verify=false` checks the metadata CRC (header + section table), which is
-/// what a normal load pays. `verify=true` additionally checks every byte before
-/// the checksum trailer, including unknown sections and padding. CHECKSUM must
-/// be the final section and must end exactly at EOF in both modes.
+/// `full_crc=false` checks the metadata CRC (header + section table), which is
+/// the cheapest load. `full_crc=true` additionally checks every byte before the
+/// checksum trailer, including unknown sections and padding. CHECKSUM must be
+/// the final section and must end exactly at EOF in both modes.
 fn parse_envelope(
   bytes : BytesView,
-  verify~ : Bool,
+  full_crc~ : Bool,
 ) -> DbEnvelope raise DbError {
   let file_len = bytes.length()
   if file_len < DB_HEADER_SIZE {
@@ -704,7 +704,7 @@ fn parse_envelope(
   if recorded_meta != computed_meta {
     raise DbError::Corrupt("metadata checksum mismatch")
   }
-  if verify {
+  if full_crc {
     let computed_full = crc32(bytes.exact_view(start=0, end=checksum.offset))
     if recorded_full != computed_full {
       raise DbError::Corrupt("file checksum mismatch")

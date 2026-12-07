@@ -67,31 +67,38 @@ pub fn DbInfo::entry_count(self : DbInfo) -> Int32 {
 ///|
 /// Read a database file and decode the whole index.
 ///
-/// `verify=true` checks the payload checksum and recomputes every derived
-/// structure from the restored Store to reject semantic corruption. `budget`
-/// can tighten the default Ids/posting decode limits for constrained callers.
+/// `crc=true` (the default) authenticates every payload byte before decoding
+/// without rebuilding derived structures, so a corrupted index fails instead of
+/// returning a normal empty result. Pass `crc=false` for the fastest load when
+/// the caller has already authenticated the bytes. `verify=true` implies the
+/// checksum check and additionally recomputes every derived structure from the
+/// restored Store to reject semantic corruption. `budget` can tighten the
+/// default Ids/posting decode limits for constrained callers.
 pub async fn Index::read_database(
   path : StringView,
   verify~ : Bool = false,
+  crc~ : Bool = true,
   budget~ : @ids.IdsDecodeBudget? = None,
   eager~ : RangeFieldSet = RangeFieldSet::all(),
 ) -> Index raise DbError {
   let bytes = read_database_bytes(path)
-  Index::from_bytes(bytes[:], verify~, budget~, eager~)
+  Index::from_bytes(bytes[:], verify~, crc~, budget~, eager~)
 }
 
 ///|
 /// Read the header and section table, or fully verify the index on request.
 ///
 /// Plain `info` answers questions about a multi-hundred-megabyte index without
-/// allocating the store. `verify=true` additionally decodes the whole index and
-/// recomputes its derived structures before reporting success.
+/// allocating the store. `crc=true` authenticates every payload byte;
+/// `verify=true` additionally decodes the whole index and recomputes its derived
+/// structures before reporting success.
 pub async fn read_database_info(
   path : StringView,
   verify~ : Bool = false,
+  crc~ : Bool = false,
 ) -> DbInfo raise DbError {
   let bytes = read_database_bytes(path)
-  DbInfo::from_bytes(bytes[:], verify~)
+  DbInfo::from_bytes(bytes[:], verify~, crc~)
 }
 
 ///|

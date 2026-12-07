@@ -132,7 +132,7 @@ async fn stored_roots(
   if !exists {
     return Ok([])
   }
-  let index = try @index.Index::read_database(database) catch {
+  let index = try @index.Index::read_database(database, crc=true) catch {
     err =>
       return Err("error: cannot read roots from \{database}: \{err.message()}")
   } noraise {
@@ -162,7 +162,7 @@ async fn stored_excludes(
   if !exists {
     return Ok([])
   }
-  let index = try @index.Index::read_database(database) catch {
+  let index = try @index.Index::read_database(database, crc=true) catch {
     err =>
       return Err(
         "error: cannot read excludes from \{database}: \{err.message()}",

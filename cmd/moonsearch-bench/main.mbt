@@ -115,8 +115,10 @@ async fn main {
     @env.exit(2)
   }
   let load_started = @bench.monotonic_clock_start()
+  // The benchmark reports the raw decode cost, so it opts out of the default
+  // full-file checksum that the CLI and library file reader now pay.
   let loaded : Result[@index.Index, String] = try
-    @index.Index::read_database(database)
+    @index.Index::read_database(database, crc=false)
   catch {
     err => Err(err.message())
   } noraise {

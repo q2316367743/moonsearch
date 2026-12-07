@@ -201,6 +201,7 @@ async test "search help is stable" {
       #|  -r, --regex                  Treat the whole query as a regular expression
       #|  --live                       Scan the configured roots instead of reading the index
       #|  --auto-index                 Build the index first when the database is missing
+      #|  --no-verify                  Skip the database checksum check when loading the index
       #|  --compat                     Reproduce upstream query error recovery
       #|  --reverse                    Reverse the result order
       #|  --folders-first              Print folders before files
@@ -247,6 +248,7 @@ async test "count help is stable" {
       #|  -r, --regex                  Treat the whole query as a regular expression
       #|  --live                       Scan the configured roots instead of reading the index
       #|  --auto-index                 Build the index first when the database is missing
+      #|  --no-verify                  Skip the database checksum check when loading the index
       #|  --compat                     Reproduce upstream query error recovery
       #|  --type <type>                Restrict the result kind: any, file, or folder [default: any]
       #|  --engine <engine>            Execution engine: scan or bitmap; unindexed terms fall back to a scan [default: bitmap]
@@ -284,7 +286,7 @@ async test "info help is stable" {
 async test "version" {
   inspect(
     @utf8.decode_lossy(stdout_of(@cli.run(["--version"]))),
-    content="moonsearch 0.2.0",
+    content="moonsearch 0.3.0",
   )
 }
 
@@ -436,6 +438,76 @@ fn tree_fixture_bytes() -> Int64 {
 }
 
 ///|
+/// Little-endian u16 used to walk the persisted name table.
+fn test_db_u16(bytes : Bytes, offset : Int32) -> Int32 {
+  (bytes[offset].to_uint() | (bytes[offset + 1].to_uint() << 8)).reinterpret_as_int()
+}
+
+///|
+/// Little-endian u32 used to walk the persisted section table.
+fn test_db_u32(bytes : Bytes, offset : Int32) -> Int32 {
+  (bytes[offset].to_uint() |
+  (bytes[offset + 1].to_uint() << 8) |
+  (bytes[offset + 2].to_uint() << 16) |
+  (bytes[offset + 3].to_uint() << 24)).reinterpret_as_int()
+}
+
+///|
+/// Little-endian u64 used to walk the persisted section table.
+fn test_db_u64(bytes : Bytes, offset : Int32) -> Int64 {
+  let mut value = 0UL
+  for index in 0..<8 {
+    value = value | (bytes[offset + index].to_uint64() << (index * 8))
+  }
+  value.reinterpret_as_int64()
+}
+
+///|
+/// Rename "b.pdf" to "c.pdf" inside the persisted name table without repairing
+/// the checksums. The table stays sorted and structurally loadable, so only the
+/// full-file checksum can catch it.
+async fn corrupt_persisted_name(database : String) -> Unit {
+  let bytes = @fs.read_binary(database)
+  let section_count = test_db_u32(bytes, 60)
+  let mut names_offset = -1L
+  for index in 0..<section_count {
+    let entry = 64 + index * 20
+    if test_db_u32(bytes, entry) == 3 {
+      names_offset = test_db_u64(bytes, entry + 4)
+    }
+  }
+  if names_offset < 0L {
+    abort("database has no NAMES section")
+  }
+  let names_start = names_offset.to_int()
+  let name_count = test_db_u32(bytes, names_start)
+  let mut position = names_start + 4
+  let mut target = -1
+  for _ in 0..<name_count {
+    let suffix = test_db_u16(bytes, position + 2)
+    let payload = position + 4
+    if suffix == 5 &&
+      bytes[payload] == b'b' &&
+      bytes[payload + 1] == b'.' &&
+      bytes[payload + 2] == b'p' &&
+      bytes[payload + 3] == b'd' &&
+      bytes[payload + 4] == b'f' {
+      target = payload
+    }
+    position = payload + suffix
+  }
+  if target < 0 {
+    abort("fixture has no b.pdf name")
+  }
+  let mutated : Array[Byte] = []
+  for index in 0..<bytes.length() {
+    mutated.push(bytes[index])
+  }
+  mutated[target] = b'c'
+  @fs.write_binary(database, Bytes::from_array(mutated[:]))
+}
+
+///|
 /// Create a small fixture tree for end-to-end index tests.
 async fn make_fixture(prefix : String) -> String {
   let dir = @fs.tmpdir(prefix~)
@@ -508,6 +580,41 @@ async test "a written database drives search, count, and info without the roots"
   match count {
     @cli.Success(text) => assert_eq(trim_final_lf(text), b"1")
     _ => abort("expected a count from the persisted index")
+  }
+}
+
+///|
+async test "persisted search verifies the payload checksum by default" {
+  let dir = make_fixture("moonsearch-checksum")
+  let database = test_database("checksum")
+  ignore(@cli.run(["index", "-D", database, dir]))
+  corrupt_persisted_name(database)
+  let search = @cli.run(["search", "-D", database, "b.pdf"])
+  let count = @cli.run(["count", "-D", database, "b.pdf"])
+  let unchecked = @cli.run(["search", "-D", database, "--no-verify", "b.pdf"])
+  let update = @cli.run(["update", "-D", database])
+  let info = @cli.run(["info", "-D", database])
+  @fs.remove(dir, recursive=true)
+  assert_eq(search.exit_code(), 2)
+  assert_eq(count.exit_code(), 2)
+  assert_eq(update.exit_code(), 2)
+  assert_eq(unchecked.exit_code(), 1)
+  assert_eq(info.exit_code(), 0)
+  match search {
+    @cli.Failure(text) => assert_true(text.contains("checksum"))
+    _ => abort("expected search to reject the damaged database")
+  }
+  match count {
+    @cli.Failure(text) => assert_true(text.contains("checksum"))
+    _ => abort("expected count to reject the damaged database")
+  }
+  match update {
+    @cli.Failure(text) => assert_true(text.contains("checksum"))
+    _ => abort("expected update to reject the damaged database")
+  }
+  match unchecked {
+    @cli.NoMatch(_, _) => ()
+    _ => abort("expected --no-verify to report a normal empty result")
   }
 }
 

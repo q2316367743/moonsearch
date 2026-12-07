@@ -312,11 +312,14 @@ full_crc     u32   覆盖 [0, checksum_section.offset)
 ```
 
 - 每次加载都校验 `metadata_crc`：仅覆盖 header + section table（含各 section 的偏移/长度）。
-  当前 v3.2 的默认 metadata CRC **不覆盖** ROOTS、EXCLUDES 或其他 section 载荷；普通加载
-  只认证元数据布局，载荷完整性必须使用 `verify=true`。
-- `info --verify` 与库调用 `Index::read_database(path, verify=true)` 额外校验
-  `full_crc`：覆盖 `[0, checksum_section.offset)` 的全部字节，包括已知/未知 section、gap
-  与填充。8 字节 CHECKSUM trailer 自身不参与 CRC；它的两个记录值通过比较校验。
+  metadata CRC **不覆盖** ROOTS、EXCLUDES 或其他 section 载荷，因此它只认证元数据布局。
+- `crc=true` 校验 `full_crc`：覆盖 `[0, checksum_section.offset)` 的全部字节，包括已知/
+  未知 section、gap 与填充。8 字节 CHECKSUM trailer 自身不参与 CRC；它的两个记录值通过
+  比较校验。这一档只做一次线性扫描，不重建派生索引；库调用 `Index::read_database` 与
+  CLI `search`/`count` 默认使用它，`--no-verify` 才退回 metadata-only 加载。
+  `Index::from_bytes` 是低层入口，默认 `crc=false`，由调用方决定是否认证字节。
+- `verify=true` 隐含 `full_crc`，并在通过校验后完整解码索引、重算派生结构。
+  `info --verify` 与库调用 `Index::read_database(path, verify=true)` 使用这一档。
 - CHECKSUM 必须位于 EOF 前最后 8 字节。附加尾部、把 CHECKSUM 放在中间或在其后追加
   section 都会在 CRC 计算前被结构校验拒绝，因此 `info --verify` 不会把未覆盖尾部报告为
   `verified`。
@@ -383,9 +386,10 @@ POSTINGS，多个单独合法的集合不能绕过总上限。调用方可通过
 或 `Ids::from_bytes_with_budget` 提供更严格的预算；预算耗尽返回 `DbError::TooLarge` /
 `IdsError::LimitExceeded`。
 
-普通加载（`verify=false`）只执行结构、引用和资源边界校验，不重算派生索引。ORDER 的
-排列与名字单调性属于结构校验：它只需比较相邻条目的名字，不构造完整路径，因此每次加载
-都执行。`verify=true` 在 full CRC 之后从恢复的 Store 重新构建并逐项比较：
+最轻加载（`verify=false, crc=false`）只执行结构、引用和资源边界校验，不重算派生索引。
+ORDER 的排列与名字单调性属于结构校验：它只需比较相邻条目的名字，不构造完整路径，因此
+每次加载都执行。`crc=true` 在解码各 section 载荷前先认证 full CRC，不改变后续解码；
+`verify=true` 在 full CRC 之后从恢复的 Store 重新构建并逐项比较：
 
 - ORDER 的完整 `(name, path)` 规范顺序，包括同名条目的完整路径 tie-break 与同键时
   文件夹在前；
@@ -397,14 +401,14 @@ POSTINGS，多个单独合法的集合不能绕过总上限。调用方可通过
 - ROOTS.path 与根文件夹重建路径一致。
 
 因此，重算 CHECKSUM 后构造的“结构合法但语义错误”数据库会被 `verify=true` 拒绝。
-`DbInfo::from_bytes` 和 CLI `info` 默认仍只读元数据；加 `--verify` 时会完整解码并执行
-上述语义校验，成本高于普通 `info`。
+`DbInfo::from_bytes` 和 CLI `info` 默认仍只读元数据；`crc=true` 只做 full CRC，加
+`--verify` 时会完整解码并执行上述语义校验，成本高于普通 `info`。
 
 任一失败路径返回 `DbError`（`Truncated` / `Corrupt` / `UnsupportedVersion` / `Io` /
-`TooLarge`），不会 `panic`。测试覆盖每个截断长度、每个单字节翻转（`verify=true`）、
-CHECKSUM 顺序与 EOF、未知 section、恶意 header/Ids 长度、共享预算、稀疏超大文件、
-随机垃圾输入、重算 CRC 后的 Dict/RANGES/POSTINGS 语义篡改，以及固定长度与 CRC-32
-组成的确定性 golden fingerprint。
+`TooLarge`），不会 `panic`。测试覆盖每个截断长度、每个单字节翻转（`verify=true` 与
+`crc=true`）、CHECKSUM 顺序与 EOF、未知 section、恶意 header/Ids 长度、共享预算、
+稀疏超大文件、随机垃圾输入、重算 CRC 后的 Dict/RANGES/POSTINGS 语义篡改，以及固定长度
+与 CRC-32 组成的确定性 golden fingerprint。
 
 ## 16. 版本演进
 

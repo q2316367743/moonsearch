@@ -4,15 +4,16 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.2（架构修订：倒排索引 + 位图代数） |
-| 日期 | 2026-11-11 |
-| 状态 | 仅规划，不修改源码 |
+| 文档版本 | v0.3（交付后修订：倒排索引 + 位图代数） |
+| 日期 | 2026-11-11（初稿）；2026-12-07（交付修订） |
+| 状态 | 已交付 `0.3.0`；本文件保留架构、目标与建设步骤，实现细节以 `docs/` 和源码为准 |
 | 上游参考 | FSearch 0.3-dev，commit `1208a34`，GPL-2.0（**仅作行为参考，不迁移代码**） |
 | 目标仓库 | `/Users/esion/Documents/workspace/moonbit/moonsearch` |
 | 目标形态 | 原生 CLI，无 GUI；索引一次，命令行查询多次 |
 | 执行引擎 | trigram 倒排 + 位图集合运算 + 范围数组（Lucene 式） |
 
-> 本文档只描述方案，不包含代码改动。当前仓库仍是 MoonBit 模板：根包为空，`cmd/main/main.mbt` 只打印 `Hello`。
+> 本文档记录架构、性能目标与建设步骤；当前仓库已按 S01–S14 交付 `0.3.0`，不再是空模板。
+> 持久化格式以 `docs/db-format.md` 为准，CLI 契约以 `tests/cli.md` 为准。
 
 ---
 
@@ -51,7 +52,7 @@ FSearch 是一个受 Everything 启发的 Unix 文件搜索工具，C + GTK3 实
 
 它的问题不在实现质量，在架构：**查询的复杂度是 O(条目数 × 查询项数)**。多一个过滤条件，就多一次全量遍历。`ext:jpg size:>1mb dm:lastweek` 这种日常查询，代价是三倍的全表扫描。
 
-当前 `moonsearch` 是一个 MoonBit 空模板。本次迁移的目标是把 FSearch 的**查询语义**、**索引构建流程**、**持久化思路**迁移到 MoonBit，并把执行引擎换成集合代数——让查询代价由"命中集的大小"决定，而不是由"索引的总大小"决定。
+`moonsearch` 已从 MoonBit 空模板交付为原生检索引擎。本次迁移的目标是把 FSearch 的**查询语义**、**索引构建流程**、**持久化思路**迁移到 MoonBit，并把执行引擎换成集合代数——让查询代价由"命中集的大小"决定，而不是由"索引的总大小"决定。
 
 ### 1.2 目标
 
@@ -230,7 +231,7 @@ FSearch 是 GPL-2.0。本项目的做法是**不复制任何代码**：
 | 查询解析 | 递归下降 + 优先级爬升 | 直接产出 AST，少两份中间结构 | 需处理隐式 AND 边界 |
 | 通配符 | 自实现 glob（扫描谓词） | 语义可控，不转正则 | 无法走索引 |
 | Unicode 折叠 | v1 仅 ASCII；表驱动列为后续 | 控制范围，避免第一个版本卡在数据表 | 非 ASCII 大小写不折叠 |
-| 持久化 | 自定义 MSDB v2（含 postings/bitmaps） | 按需设计、可校验、可演进 | 不能直接读上游 DB |
+| 持久化 | 自定义 MSDB v3（含 postings/bitmaps） | 按需设计、可校验、可演进 | 不能直接读上游 DB |
 | 并发 | 单线程为主，构建期可选并行 | async 是协作式单核 | 大索引构建慢一些 |
 
 ---
@@ -932,6 +933,9 @@ pub struct MatchCtx {
 
 #### 5.12.2 文件布局
 
+> 历史设计草案：以下保留 S12 设计期的取舍；实际交付为 **MSDB v3.3**，header、section
+> 种类、载荷编码与校验分层以 [`docs/db-format.md`](docs/db-format.md) 为准。
+
 ```text
 ┌─────────────────────────────────────────────┐
 │ Header (64 bytes, little-endian)            │
@@ -958,7 +962,7 @@ pub struct MatchCtx {
 │ DICT        : 字段字典（键 → 集合引用）      │
 │ RANGES      : 范围数组（values + ids）       │
 │ POSTINGS    : trigram → delta-varint ids     │
-│ CHECKSUM    : SHA-256（元数据；--verify 全量）│
+│ CHECKSUM    : CRC-32（元数据；默认 full CRC；--verify 深校验）│
 └─────────────────────────────────────────────┘
 ```
 
@@ -968,12 +972,12 @@ pub struct MatchCtx {
 - `NAMES` 使用 front coding：每条 `prefix_len u16`、`suffix_len u16`、`suffix bytes`；顺序 = folders（name 排序）→ files（name 排序）。
 - `FOLDERS` 记录：`parent u32`（`0xFFFFFFFF` 为根）、`name_ref u32`、`flags u16`、`size i64`、`mtime i64`、`num_files u32`、`num_folders u32`。
 - `FILES` 记录：`parent u32`、`name_ref u32`、`flags u16`、`size i64`、`mtime i64`。
-- `ORDER`：先 `folder_count` 个 u32，再 `file_count` 个 u32；加载时校验 id 范围与单调性（按 name+path）。
+- `ORDER`：`folder_count + file_count` 个 u32，按 `(name, path)` 跨类型规范顺序存放全局 id；加载时校验它是 `0 .. total-1` 的排列且相邻名字非递减。
 - `DICT`：`key_count u32`；每个键 `kind u8`、`len u16`、`payload bytes`（`Ext` 是扩展名字节，`Root`/`TypeCat` 是 u32），后接 `Ids` 引用：`repr u8`（0=bitmap, 1=sorted）+ `len u32` + 数据。
   - Bitmap 序列化为容器流：`block_count u32`，每块 `block_idx u32`、`type u8`（0=array/1=bits）、`len u32`、数据。
 - `POSTINGS`：`count u32`；每条 `key u32`（24 位 trigram）、`n u32`、`n` 个 delta-varint。
-- `CHECKSUM`：默认只校验 header + section table + roots + excludes + 计数；`--verify` 校验全文件。用 `moonbitlang/x/crypto` 的 SHA-256（或 CRC32 提速）。
-- 版本：主版本不兼容拒绝加载；次版本允许加载并跳过未知 section；每次格式变更更新 `docs/db-format.md` 与 golden 文件。
+- `CHECKSUM`：每次都校验 metadata CRC（header + section table）；文件入口与 CLI `search`/`count` 默认再校验 full CRC（覆盖 CHECKSUM 之前的全部字节），`--no-verify` 跳过 full CRC；`info --verify` / `verify=true` 在 full CRC 后重算派生结构。算法是 CRC-32（IEEE），不是 SHA-256。
+- 版本：主版本不匹配拒绝加载；低于当前次版本的旧库拒绝并要求重建（载荷布局不兼容），更高次版本允许加载并跳过未知 section；每次格式变更更新 `docs/db-format.md`、布局断言与 golden 文件。
 
 #### 5.12.3 原子写入与锁
 
@@ -1397,6 +1401,10 @@ for fixture in 生成的目录树:
 | 位图字典 | ~5 MB | 容器化，稀疏字段占用小 |
 | **合计** | **~150 MB** | 相对"名字池 + 条目"（60 MB）额外约 1.5 倍 |
 
+上表是设计期估算，已被 S13 实测取代：1,030,056 条目合成树的数据库为 **60,335,517 B**，
+相对两种名字口径的额外体积分别为 **1.11×（序列化 NAMES）/ 0.46×（原始 NamePool）**，
+均低于 1.5×。完整拆分与复现命令见 [`docs/benchmarks.md`](docs/benchmarks.md)。
+
 如果超出预算，按此顺序砍：`depth` / `childcount` 改为按需加载 → trigram 只索引长度 ≥ 5 的名字 → 范围数组用 delta 压缩 → 关闭 `--fast-fields` 的次要字段。
 
 ### 10.3 调优顺序
@@ -1417,6 +1425,9 @@ for fixture in 生成的目录树:
 > 编号区分：本节的 S01–S14 是**建设线**，与 `plan/补漏计划书.md` 的**补漏线**
 > S01–S13 编号独立、不可互指。两套编号同号不同义，引用时请带文件名。
 
+S01–S14 已全部交付（`0.3.0`）；表中验收标准保留原始口径，当前实测见
+[`docs/benchmarks.md`](docs/benchmarks.md)。
+
 每一步都是可独立提交、可独立验收的产物。没有时间预估；完成一步进入下一步。除标注外，依赖前一步。
 
 | # | 步骤 | 交付物 | 验收标准 |
@@ -1432,7 +1443,7 @@ for fixture in 生成的目录树:
 | S09 | trigram 倒排 | 提取规则、posting 构建与排序、交集（归并 + galloping）、stop-gram、短词退化 | 「候选集 ⊇ 扫描结果」性质测试；`--no-trigram` 对照 |
 | S10 | 查询编译与计划 | `compile`、`optimize`（折叠/剪枝/重排/下推）、基数估计、`--explain` | 每个字段编译结果可断言；优化前后结果等价；`--explain` 有 golden |
 | S11 | 输出顺序与格式化 | 规范顺序 + membership、`--sort` 各键、top-K 堆、`--limit`、`--reverse`、`--null`/`--json`/`--format`、`count` | 输出与扫描引擎字节级一致；`-n 20` 在全量命中时仍提前停止 |
-| S12 | 持久化 | MSDB v2 读写（含 DICT/RANGES/POSTINGS）、原子替换、校验、`info` | 100 万条目往返；加载后无需重建；截断/翻转字节不崩溃 |
+| S12 | 持久化 | MSDB v3 读写（含 DICT/RANGES/POSTINGS）、原子替换、校验、`info` | 100 万条目往返；加载后无需重建；截断/翻转字节不崩溃 |
 | S13 | 对拍、性质测试与模糊测试 | 查询语料三层、对拍 runner、quickcheck 性质、损坏输入 fuzz | 对拍零不一致；fuzz 无 panic；CI 中可复现 |
 | S14 | 基准、文档与演示 | 基准脚本与结果表、README（能力表 + 目标/实测）、`docs/db-format.md`、录屏 | 第 10 节目标逐项有实测数字；新人按 README 能跑通 |
 
@@ -1536,7 +1547,11 @@ S01 → S02 → S03 → S04 → S05 ─┬→ S06 → S07 → S08 → S09 ─┐
 
 ---
 
-## 附录 B：数据库格式草案（字段级）
+## 附录 B：数据库格式设计草案（历史记录）
+
+> 本附录保留 S12 设计阶段的字段草案，不描述当前实现。实际交付为 **MSDB v3.3**，
+> header、section 布局、校验方式与版本演进均以 [`docs/db-format.md`](docs/db-format.md)
+> 为准；下文的版本号与字段仅用于追溯当时的设计取舍。
 
 ```text
 Header（固定 64 字节，小端）

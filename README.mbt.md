@@ -41,8 +41,9 @@ moonsearch 'ext:pdf size:>1mb' -n 20
 索引体积的两个数字分别是“序列化 NAMES”与“原始 NamePool”口径，S13 后都低于 1.5×。
 S13 把 `RANGES` 的定宽 `(i64 value, u32 id)` 改为增量 varint 编码（50.7 → 12.8 MB），
 并把 `PARENT_PATHS` 改为前缀压缩（13.4 → 1.5 MB）；数据库从 110.2 MB 降到 60.3 MB。
-格式升为 MSDB v3.3，旧 v3.0–v3.2 数据库需重新 `index`。CLI 每次调用重新加载数据库，
-约 173–198 ms/1M，所以单次命令是百毫秒级，不是 1 ms 级；交互式反复查询需要常驻进程。
+格式升为 MSDB v3.3，0.1.0 的 v2.0 与旧 v3.0–v3.2 数据库都需重新 `index`。CLI 每次调用
+重新加载数据库，默认校验全文件 CRC，1M 条目约 0.28 s；`--no-verify` 跳过校验后约
+0.16 s。单次命令是百毫秒级，不是 1 ms 级；交互式反复查询需要常驻进程。
 `info --verify` 是显式深度校验，1M 条目约 2.2 s。
 
 同条件 FSearch core 对照（300,000 条目、单线程）：可索引的高选择性完整搜索快
@@ -179,8 +180,10 @@ moonsearch count code:
 `%LOCALAPPDATA%\moonsearch\index.msdb`。优先级为 `-D/--database` > `MOONSEARCH_DATABASE` >
 配置文件的 `database` > 默认路径。路径支持 `~`、`$HOME` 和 `$XDG_*` 白名单展开。
 
-`search` 与 `count` 默认读取该数据库。数据库缺失时会报错并提示先运行 `index`；
-`--auto-index` 则在缺失时先扫描 `--root` 建库。
+`search` 与 `count` 默认读取该数据库，并在加载时校验全文件 CRC：损坏的索引会以退出码 2
+失败，不会伪装成正常的空结果。库调用 `Index::read_database` 默认同样校验；`--no-verify`
+跳过该校验以换取更快的加载。数据库缺失时会报错并提示先运行 `index`；`--auto-index`
+则在缺失时先扫描 `--root` 建库。
 
 `--live` 完全跳过数据库，直接扫描 `--root` 或配置中的 `roots`。`--live --engine scan`
 在遍历时逐条匹配并写入 stdout，达到 `--limit` 后停止继续列举目录；输出顺序是每个目录
@@ -280,6 +283,7 @@ moonsearch -r '^report.*\.pdf$'   # 正则：整条查询作为正则
 | `--root <PATH>` | `--live` / `--auto-index` 使用的根目录，可重复 |
 | `--live` | 跳过数据库，直接扫描 `--root` |
 | `--auto-index` | 数据库缺失时先按 `--root` 建库 |
+| `--no-verify` | 加载数据库时跳过全文件 CRC 校验 |
 | `--compat` | 兼容上游错误恢复：未知字段、非法值变成空集 |
 
 ### 布尔运算
