@@ -19,6 +19,10 @@
 #   moonsearch-<version>-windows-x86_64.zip
 #   SHA256SUMS
 #
+# Every archive ships the executable plus LICENSE and NOTICE. NOTICE carries
+# the upstream moonbitlang/core attribution required by Apache-2.0 4(d), and
+# the attach job mirrors it into the release notes.
+#
 # `moon install q2316367743/moonsearch/cmd/moonsearch` is the source-based
 # install path: mooncakes serves the sources and the toolchain compiles them
 # locally. Both paths ship the same `cmd/moonsearch` executable package.
@@ -253,6 +257,8 @@ jobs:
           fi
           cp "$bin" "$stage/moonsearch"
           cp LICENSE "$stage/LICENSE"
+          cp NOTICE "$stage/NOTICE"
+          test -s "$stage/NOTICE"
           chmod +x "$stage/moonsearch"
           # Ad-hoc signing keeps the arm64 binary runnable on macOS.
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -264,7 +270,7 @@ jobs:
             exit 1
           fi
           asset="$RUNNER_TEMP/moonsearch-$version-$platform.tar.gz"
-          tar -czf "$asset" -C "$stage" moonsearch LICENSE
+          tar -czf "$asset" -C "$stage" moonsearch LICENSE NOTICE
           echo "ASSET=$asset" >> "$GITHUB_ENV"
 
       - name: Package (Windows)
@@ -279,6 +285,7 @@ jobs:
           New-Item -ItemType Directory -Path $stage | Out-Null
           Copy-Item "_build\native\release\build\cmd\moonsearch\moonsearch.exe" (Join-Path $stage "moonsearch.exe")
           Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
+          Copy-Item "NOTICE" (Join-Path $stage "NOTICE")
           $actual = (& (Join-Path $stage "moonsearch.exe") --version | Out-String).Trim()
           if ($actual -ne "moonsearch $version") {
             Write-Error "binary reports '$actual', expected 'moonsearch $version'"
@@ -321,6 +328,14 @@ jobs:
             echo "::error::expected 3 platform archives, found $count"
             exit 1
           fi
+          for archive in assets/moonsearch-*.tar.gz; do
+            tar -tzf "$archive" | grep -qx NOTICE ||
+              { echo "::error::$archive is missing NOTICE"; exit 1; }
+          done
+          for archive in assets/moonsearch-*.zip; do
+            unzip -Z1 "$archive" | grep -qx NOTICE ||
+              { echo "::error::$archive is missing NOTICE"; exit 1; }
+          done
           (cd assets && sha256sum moonsearch-*.tar.gz moonsearch-*.zip > SHA256SUMS)
 
       - name: Upload assets to the release
@@ -328,3 +343,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify.outputs.tag }}
         run: gh release upload "$TAG" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+
+      # Apache-2.0 4(d): the attribution must be readable without unpacking a
+      # binary, so mirror it into the release notes. Idempotent on re-runs.
+      - name: Ensure attribution in release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body)
+          if grep -Fq 'International Digital Economy Academy' <<< "$body"; then
+            echo "attribution already present"
+            exit 0
+          fi
+          {
+            printf '%s\n\n' "$body"
+            cat .github/release-attribution.md
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"

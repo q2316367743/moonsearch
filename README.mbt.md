@@ -508,8 +508,13 @@ moon testcli test tests/cli.md --target native
 
 基准与演示脚本位于 `bench/`，用法见 [`docs/benchmarks.md`](docs/benchmarks.md)。
 
-## 许可证
+## 许可证与第三方声明
 
-Apache-2.0。本项目为独立实现：未复制任何 FSearch 代码、注释、常量表或测试文本。
-FSearch 与 Everything 仅作为行为参考致谢。固定运行时依赖为 `moonbitlang/core` 与
-`moonbitlang/x`（Apache-2.0）。
+moonsearch 以 Apache-2.0 发布。本项目为独立实现：未复制任何 FSearch 代码、注释、常量表
+或测试文本。FSearch 与 Everything 仅作为行为参考致谢。
+
+发布的可执行文件静态链接了 `moonbitlang/core`（含 `moonbitlang/core/async`）与
+`moonbitlang/x`，两者均为 Apache-2.0。`moonbitlang/core` 的 NOTICE 要求保留
+International Digital Economy Academy (IDEA) 的署名；本仓库在根目录
+[`NOTICE`](NOTICE) 中完整转载上游署名与第三方许可声明，每个发布压缩包内也附带
+`LICENSE` 与 `NOTICE`。

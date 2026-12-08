@@ -56,7 +56,7 @@ Server status: 403 Forbidden, detail: In this very early stage, the major versio
 | macOS arm64 | `macos-15` | `moonsearch-<version>-macos-arm64.tar.gz` |
 | Windows x86_64 | `windows-latest` | `moonsearch-<version>-windows-x86_64.zip` |
 
-每个压缩包内是 `moonsearch`（Windows 为 `moonsearch.exe`）与 `LICENSE`。
+每个压缩包内是 `moonsearch`（Windows 为 `moonsearch.exe`）、`LICENSE` 与 `NOTICE`。
 `SHA256SUMS` 覆盖全部压缩包。
 
 平台选择的原因：
@@ -67,6 +67,25 @@ Server status: 403 Forbidden, detail: In this very early stage, the major versio
   因此固定在 `macos-15`，最低要求 macOS 15。
 - **Windows** 用 MSVC 构建；MoonBit 的链接配置包含静态 CRT（`libcmt.lib`），
   一般不需要额外安装 VC++ Redistributable。
+
+## 第三方许可与署名
+
+发布的可执行文件静态链接 `moonbitlang/core`（含 `async` 子包）与 `moonbitlang/x`，
+两者均为 Apache-2.0。`moonbitlang/core` 的 NOTICE 要求保留 International Digital
+Economy Academy (IDEA) 的署名，对应 Apache-2.0 §4(d) 的声明义务，只附通用许可正文
+不够。
+
+因此：
+
+- 仓库根目录的 `NOTICE` 完整转载 core 上游 NOTICE 原文（含 IDEA 署名与 fdlibm、V8、
+  Go、musl、FreeBSD 等第三方声明），并注明 `moonbitlang/x` 的许可与无 NOTICE 的事实。
+- 三端压缩包都把 `LICENSE` 与 `NOTICE` 放在可执行文件旁边；`attach` 会检查每个压缩包
+  确实含 `NOTICE`，缺失即失败。
+- `attach` 在 Release 说明中自动追加 `.github/release-attribution.md` 的署名段落
+  （已包含 IDEA 署名则跳过），保证不拆包也能读到署名。
+
+升级 MoonBit 工具链后，若 `~/.moon/lib/core/NOTICE` 变化，需要同步更新仓库的
+`NOTICE`（保持上游原文逐字不变），并在 Release 说明里保留署名段落。
 
 ## moon install
 
@@ -101,6 +120,14 @@ moon install ./cmd/moonsearch --bin /tmp/moonsearch-bin
 moon build --target native --release
 tar -czf /tmp/moonsearch-test.tar.gz \
   -C _build/native/release/build/cmd/moonsearch moonsearch.exe
+tar -tzf /tmp/moonsearch-test.tar.gz
+```
+
+仓库根目录的 `NOTICE` 可用 `diff` 对照工具链上游：
+
+```bash
+diff <(tail -n +16 NOTICE | head -n "$(wc -l < ~/.moon/lib/core/NOTICE)") \
+  ~/.moon/lib/core/NOTICE
 ```
 
 ## 一次性配置

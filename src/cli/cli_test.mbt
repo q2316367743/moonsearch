@@ -286,7 +286,7 @@ async test "info help is stable" {
 async test "version" {
   inspect(
     @utf8.decode_lossy(stdout_of(@cli.run(["--version"]))),
-    content="moonsearch 0.3.0",
+    content="moonsearch 0.3.1",
   )
 }
 
